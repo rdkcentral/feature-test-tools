@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
@@ -623,9 +624,23 @@ bool StartIngress(IngressEndpoint& ingress, const DaemonConfig& config)
         log_error("Failed to create ingress connection options\n");
         return false;
     }
+    std::ifstream certificate_file(config.certificate, std::ios::binary);
+    if (!certificate_file) {
+        log_error("Cannot read ingress certificate " << config.certificate << '\n');
+        nopoll_conn_opts_free(options);
+        return false;
+    }
+    std::ifstream private_key_file(config.private_key, std::ios::binary);
+    if (!private_key_file) {
+        log_error("Cannot read ingress private key " << config.private_key << '\n');
+        nopoll_conn_opts_free(options);
+        return false;
+    }
     nopoll_conn_opts_set_ssl_protocol(options, NOPOLL_METHOD_TLSV1_2);
     nopoll_conn_opts_ssl_host_verify(options, nopoll_false);
     if (!nopoll_conn_opts_set_ssl_certs(options, config.certificate.c_str(), config.private_key.c_str(), nullptr, nullptr)) {
+        log_error("Failed to load ingress TLS certificate/key: certificate=" << config.certificate
+                  << ", privateKey=" << config.private_key << '\n');
         nopoll_conn_opts_free(options);
         return false;
     }
@@ -633,13 +648,17 @@ bool StartIngress(IngressEndpoint& ingress, const DaemonConfig& config)
     nopoll_ctx_set_on_ready(ingress.context, OnIngressReady, &ingress);
     nopoll_ctx_set_on_msg(ingress.context, OnIngressMessage, &ingress);
     const std::string port = std::to_string(config.inward_port);
+    errno = 0;
     ingress.listener = nopoll_listener_tls_new_opts6(
             ingress.context, options, "::1", port.c_str());
+    const int listen_error = errno;
     nopoll_conn_opts_free(options);
-    if (!nopoll_conn_is_ok(ingress.listener)) {
-        log_error("Failed to listen for controlMgr WSS on port " << port << '\n');
+    if (ingress.listener == nullptr || !nopoll_conn_is_ok(ingress.listener)) {
+        log_error("Failed to listen for controlMgr WSS on [::1]:" << port
+                  << "; errno=" << listen_error << " (" << std::strerror(listen_error) << ")\n");
         return false;
     }
+    log_info("Listening for controlMgr WSS on [::1]:" << port << '\n');
     return true;
 }
 
