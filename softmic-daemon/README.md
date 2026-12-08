@@ -67,5 +67,7 @@ inherit cmake pkgconfig
 DEPENDS += "openssl nopoll"
 RDEPENDS:${PN} += "openssl nopoll"
 
-EXTRA_OECMAKE += "-DCMAKE_BUILD_TYPE=Release"
+EXTRA_OECMAKE += "-DCMAKE_BUILD_TYPE=Release -DSOFTMIC_BUILD_TEST_APP=ON"
+
+FILES:${PN} += " /etc/* /lib/systemd/"
 ```
