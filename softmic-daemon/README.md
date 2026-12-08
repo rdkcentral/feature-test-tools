@@ -31,6 +31,19 @@ WebSocket-library dependency.
 Set `SB_SOFTMIC_LOG_LEVEL` to `ERROR`, `WARNING`, `INFO`, or `DEBUG` to filter
 Larboard microphone-client logs independently. The default is `WARNING`.
 
+Enable `SOFTMIC_BUILD_TEST_APP` to build and install `softmic-test-app`, a
+console client for exercising an app's outward WebSocket endpoint without
+running Larboard:
+
+```sh
+cmake -S . -B build -DSOFTMIC_BUILD_TEST_APP=ON
+cmake --build build --target softmic-test-app
+softmic-test-app <daemon-address> <outward-port> [/mic]
+```
+
+It sends `SYNC_REQ`, prints returned SYNC/control messages, and reports the
+size and cumulative byte count of each binary audio frame. Stop it with Ctrl-C.
+
 The initial PoC requires a lifecycle transition after daemon startup; querying
 the current active-app snapshot and recovery after a daemon crash are not yet
 implemented.
@@ -47,7 +60,7 @@ SRCREV = "${AUTOREV}"  <=== Replace with SHA
 PV = "0.0.1"
 PR = "r0"
 
-S = "${WORKDIR}/git/firebolt-test-app/softmic-daemon"
+S = "${WORKDIR}/git/softmic-daemon"
 
 inherit cmake pkgconfig
 

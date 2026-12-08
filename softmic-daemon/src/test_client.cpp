@@ -1,0 +1,167 @@
+/*
+ * If not stated otherwise in this file or this component's LICENSE file the
+ * following copyright and licenses apply:
+ *
+ * Copyright 2026 RDK Management
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+#include <nopoll.h>
+
+#include <csignal>
+#include <cstdint>
+#include <cstdlib>
+#include <iostream>
+#include <string>
+
+namespace {
+
+volatile std::sig_atomic_t g_running = 1;
+
+struct ClientState {
+    bool connected = false;
+    uint64_t audio_frames = 0;
+    uint64_t audio_bytes = 0;
+};
+
+void HandleSignal(int) {
+    g_running = 0;
+}
+
+nopoll_bool OnReady(noPollCtx*, noPollConn* connection, noPollPtr user_data)
+{
+    auto* state = static_cast<ClientState*>(user_data);
+    static const char sync_request[] = "{\"type\":\"SYNC_REQ\",\"version\":1}";
+    const int sent = nopoll_conn_send_text(connection, sync_request, sizeof(sync_request) - 1);
+    if (sent != static_cast<int>(sizeof(sync_request) - 1)) {
+        std::cerr << "Failed to send SYNC_REQ\n";
+        g_running = 0;
+        return nopoll_false;
+    }
+
+    state->connected = true;
+    std::cout << "Connected; sent SYNC_REQ" << std::endl;
+    nopoll_conn_set_on_close(connection, [](noPollCtx*, noPollConn*, noPollPtr data) {
+        auto* client = static_cast<ClientState*>(data);
+        client->connected = false;
+        std::cout << "Disconnected" << std::endl;
+        g_running = 0;
+    }, user_data);
+    return nopoll_true;
+}
+
+void OnMessage(noPollCtx*, noPollConn*, noPollMsg* message, noPollPtr user_data)
+{
+    auto* state = static_cast<ClientState*>(user_data);
+    const int payload_size = nopoll_msg_get_payload_size(message);
+    if (payload_size < 0) {
+        return;
+    }
+
+    const auto opcode = nopoll_msg_opcode(message);
+    if (opcode == NOPOLL_TEXT_FRAME) {
+        const char* payload = reinterpret_cast<const char*>(nopoll_msg_get_payload(message));
+        std::cout << "SYNC/control: ";
+        if (payload != nullptr) {
+            std::cout.write(payload, payload_size);
+        }
+        std::cout << std::endl;
+    } else if (opcode == NOPOLL_BINARY_FRAME) {
+        ++state->audio_frames;
+        state->audio_bytes += static_cast<uint64_t>(payload_size);
+        std::cout << "Audio frame " << state->audio_frames << ": " << payload_size
+                    << " bytes (" << state->audio_bytes << " total)" << std::endl;
+    }
+}
+
+bool ParsePort(const char* value, std::string* port)
+{
+    char* end = nullptr;
+    const long parsed = std::strtol(value, &end, 10);
+    if (end == value || *end != '\0' || parsed <= 0 || parsed > 65535) {
+        return false;
+    }
+    *port = std::to_string(parsed);
+    return true;
+}
+
+}    // namespace
+
+typedef enum ErrorCode_t {
+    ERROR_NONE = 0,
+    ERROR_USAGE = 2,
+    ERROR_CONTEXT = 3,
+    ERROR_CONNECTION = 4,
+    ERROR_SOCKET = 5
+} ErrorCode_t;
+
+int main(int argc, char** argv)
+{
+    std::cout << "softmic-test-app v" << PROJECT_VERSION << std::endl;
+    if (argc < 3 || argc > 4) {
+        std::cerr << "Usage: softmic-test-app <host> <port> [path]\n";
+        return ERROR_USAGE;
+    }
+
+    std::string port;
+    if (!ParsePort(argv[2], &port)) {
+        std::cerr << "Invalid port: " << argv[2] << '\n';
+        return ERROR_USAGE;
+    }
+    const std::string host = argv[1];
+    const std::string path = argc == 4 ? argv[3] : "/mic";
+    if (path.empty() || path[0] != '/') {
+        std::cerr << "Path must start with '/'\n";
+        return ERROR_USAGE;
+    }
+
+    noPollCtx* context = nopoll_ctx_new();
+    if (context == nullptr) {
+        std::cerr << "Failed to create WebSocket context\n";
+        return ERROR_CONTEXT;
+    }
+
+    ClientState state;
+    nopoll_ctx_set_on_ready(context, OnReady, &state);
+    nopoll_ctx_set_on_msg(context, OnMessage, &state);
+    const std::string origin = "http://" + host + ":" + port;
+    noPollConn* connection = nopoll_conn_new_opts(
+            context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(),
+            nullptr, origin.c_str());
+    if (connection == nullptr || !nopoll_conn_is_ok(connection)) {
+        std::cerr << "Failed to create WebSocket connection to " << host << ':' << port << path << '\n';
+        nopoll_ctx_unref(context);
+        return ERROR_CONNECTION;
+    }
+    if (!nopoll_conn_set_sock_block(nopoll_conn_socket(connection), nopoll_false)) {
+        std::cerr << "Failed to configure nonblocking WebSocket socket\n";
+        nopoll_ctx_unref(context);
+        return ERROR_SOCKET;
+    }
+
+    std::signal(SIGINT, HandleSignal);
+    std::signal(SIGTERM, HandleSignal);
+    while (g_running != 0) {
+        nopoll_loop_wait(context, 100000);
+    }
+
+    if (state.connected) {
+        static const char close_reason[] = "test client stopped";
+        nopoll_conn_close_ext(connection, 1000, close_reason, sizeof(close_reason) - 1);
+    }
+    nopoll_ctx_unref(context);
+    return ERROR_NONE;
+}
