@@ -42,6 +42,22 @@
 #include <vector>
 
 namespace {
+bool DebugLoggingEnabled()
+{
+    static const bool enabled = []() {
+        const char* value = std::getenv("SOFTMIC_DEBUG");
+        return value != nullptr &&
+               (std::strcmp(value, "1") == 0 || std::strcmp(value, "true") == 0);
+    }();
+    return enabled;
+}
+}    // namespace
+
+#define log_debug(...) do { if (DebugLoggingEnabled()) { std::cout << __VA_ARGS__ << std::endl; } } while (false)
+#define log_info(...) std::cout << __VA_ARGS__ << std::endl
+#define log_error(...) std::cerr << __VA_ARGS__ << std::endl
+
+namespace {
 
 constexpr size_t kMaxQueuedAudioBytes = 256 * 1024;
 constexpr uint32_t kLifecycleSubscribeTimeoutMs = 5000;
@@ -79,7 +95,10 @@ struct SharedState {
 
 struct AppEndpoint {
     explicit AppEndpoint(AppConfig value, SharedState* shared_state)
-                        : config(std::move(value)), shared(shared_state) {}
+                        : config(std::move(value)), shared(shared_state)
+    {
+        log_debug("AppEndpoint created for app " << config.app_id);
+    }
 
     AppConfig config;
     SharedState* shared;
@@ -94,7 +113,10 @@ struct AppEndpoint {
 };
 
 struct IngressEndpoint {
-    explicit IngressEndpoint(SharedState* shared_state) : shared(shared_state) {}
+    explicit IngressEndpoint(SharedState* shared_state) : shared(shared_state)
+    {
+        log_debug("IngressEndpoint created");
+    }
 
     SharedState* shared;
     noPollCtx* context = nullptr;
@@ -105,6 +127,7 @@ bool IsConfiguredApp(const SharedState& state, const std::string& app_id)
 {
     return std::any_of(state.apps.begin(), state.apps.end(),
                         [&app_id](const AppEndpoint* app) {
+                            log_debug("Checking configured app " << app->config.app_id << " against " << app_id);
                             return app->config.app_id == app_id;
                         });
 }
@@ -123,11 +146,13 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
 {
     std::lock_guard<std::mutex> state_lock(state.mutex);
     if (!state.upstream_connected) {
+        log_debug("Dropping audio: upstream is not connected");
         return;
     }
 
     for (AppEndpoint* app : state.apps) {
         if (app->config.app_id != state.active_app_id) {
+            log_debug("Skipping audio for inactive app " << app->config.app_id);
             continue;
         }
         std::lock_guard<std::mutex> lock(app->mutex);
@@ -158,6 +183,7 @@ void SetUpstreamConnected(SharedState& state, bool connected)
         ++state.epoch;
     }
     MarkSyncPending(state);
+    log_debug("Upstream connection state changed to " << (connected ? "connected" : "disconnected"));
 }
 
 void SetLifecycleState(SharedState& state, const std::string& app_id, const std::string& instance_id, const std::string& new_state)
@@ -178,6 +204,7 @@ void SetLifecycleState(SharedState& state, const std::string& app_id, const std:
             state.active_instance_id.clear();
         }
         if (changed) {
+            log_debug("Lifecycle state changed for app " << app_id << " to " << new_state);
             ++state.epoch;
         }
     }
@@ -239,6 +266,7 @@ struct AppConfigJson : public WPEFramework::Core::JSON::Container {
         Add(_T("appId"), &app_id);
         Add(_T("outwardAddress"), &outward_address);
         Add(_T("outwardPort"), &outward_port);
+        log_debug("AppConfigJson initialized for app " << app_id.Value() << " at " << outward_address.Value() << ":" << outward_port.Value());
     }
 };
 
@@ -246,6 +274,7 @@ struct DaemonConfigJson : public WPEFramework::Core::JSON::Container {
     DaemonConfigJson() {
         Add(_T("inward"), &inward);
         Add(_T("apps"), &apps);
+        log_debug("DaemonConfigJson initialized");
     }
 
     InwardConfigJson inward;
@@ -256,6 +285,7 @@ struct SyncRequestJson : public WPEFramework::Core::JSON::Container {
     SyncRequestJson() {
         Add(_T("type"), &type);
         Add(_T("version"), &version);
+        log_debug("SyncRequestJson initialized");
     }
 
     WPEFramework::Core::JSON::String type;
@@ -270,6 +300,7 @@ struct SyncMessageJson : public WPEFramework::Core::JSON::Container {
         Add(_T("active"), &active);
         Add(_T("streaming"), &streaming);
         Add(_T("epoch"), &epoch);
+        log_debug("SyncMessageJson initialized");
     }
 
     WPEFramework::Core::JSON::String type;
@@ -301,6 +332,7 @@ class LifecycleWatcher {
 
  private:
     void OnLifecycleChanged(const LifecycleNotification& notification) {
+        log_info("Lifecycle state changed for app " << notification.app_id.Value() << " to " << notification.new_state.Value());
         SetLifecycleState(state_, notification.app_id.Value(), notification.app_instance_id.Value(), notification.new_state.Value());
     }
 
@@ -327,6 +359,7 @@ void SendSync(AppEndpoint& app)
         client = app.client;
     }
     if (client == nullptr) {
+        log_debug("Skipping SYNC for app " << app.config.app_id << ": no client connection");
         return;
     }
 
@@ -348,6 +381,7 @@ void SendSync(AppEndpoint& app)
         std::lock_guard<std::mutex> lock(app.mutex);
         app.sync_pending = sent != static_cast<int>(serialized.size()) || !state_unchanged;
     }
+    log_debug("Sent SYNC for app " << app.config.app_id << ": active=" << is_active << ", streaming=" << is_streaming << ", epoch=" << epoch);
 }
 
 void FlushAppQueue(AppEndpoint& app)
@@ -361,6 +395,7 @@ void FlushAppQueue(AppEndpoint& app)
         SendSync(app);
         std::lock_guard<std::mutex> lock(app.mutex);
         if (app.sync_pending) {
+            log_debug("Skipping queued audio for app " << app.config.app_id << ": SYNC is still pending");
             return;
         }
     }
@@ -371,6 +406,7 @@ void FlushAppQueue(AppEndpoint& app)
         {
             std::lock_guard<std::mutex> lock(app.mutex);
             if (app.client == nullptr || app.queue.empty()) {
+                log_debug("Skipping queued audio for app " << app.config.app_id << ": no client connection or queue is empty");
                 return;
             }
             client = app.client;
@@ -384,6 +420,7 @@ void FlushAppQueue(AppEndpoint& app)
             std::lock_guard<std::mutex> lock(app.shared->mutex);
             if (app.shared->active_app_id != app.config.app_id ||
                     !app.shared->upstream_connected) {
+                log_debug("Skipping queued audio for app " << app.config.app_id << ": app is not active or upstream is disconnected");
                 continue;
             }
             sent = nopoll_conn_send_binary(client, reinterpret_cast<const char*>(frame.bytes.data()),
@@ -392,6 +429,7 @@ void FlushAppQueue(AppEndpoint& app)
         if (sent != static_cast<int>(frame.bytes.size())) {
             std::lock_guard<std::mutex> lock(app.mutex);
             app.sync_pending = true;
+            log_debug("Failed to send queued audio for app " << app.config.app_id << ": sent " << sent << " of " << frame.bytes.size() << " bytes");
             return;
         }
     }
@@ -403,6 +441,7 @@ nopoll_bool OnAppAccept(noPollCtx*, noPollConn* connection, noPollPtr user_data)
     {
         std::lock_guard<std::mutex> lock(app->mutex);
         if (app->client != nullptr || app->client_pending) {
+            log_debug("Rejecting app connection for app " << app->config.app_id << ": client is already connected or pending");
             return nopoll_false;
         }
         app->client_pending = true;
@@ -416,12 +455,14 @@ nopoll_bool OnAppAccept(noPollCtx*, noPollConn* connection, noPollPtr user_data)
             endpoint->queued_bytes = 0;
         }
         endpoint->client_pending = false;
+        log_debug("App connection closed for app " << endpoint->config.app_id);
     }, user_data);
     return nopoll_true;
 }
 
 nopoll_bool OnIngressAccept(noPollCtx*, noPollConn*, noPollPtr)
 {
+    log_debug("Ingress connection accepted");
     return nopoll_true;
 }
 
@@ -444,6 +485,7 @@ nopoll_bool OnAppReady(noPollCtx*, noPollConn* connection, noPollPtr user_data)
             endpoint->queue.clear();
             endpoint->queued_bytes = 0;
         }
+        log_debug("App connection closed for app " << endpoint->config.app_id);
     }, user_data);
     SendSync(*app);
     return nopoll_true;
@@ -453,16 +495,19 @@ void OnAppMessage(noPollCtx*, noPollConn* connection, noPollMsg* message, noPoll
 {
     auto* app = static_cast<AppEndpoint*>(user_data);
     if (nopoll_msg_opcode(message) != NOPOLL_TEXT_FRAME) {
+        log_debug("Ignoring non-text message from app " << app->config.app_id);
         return;
     }
     const char* payload = reinterpret_cast<const char*>(nopoll_msg_get_payload(message));
     const int payload_size = nopoll_msg_get_payload_size(message);
     if (payload == nullptr || payload_size <= 0) {
+        log_debug("Ignoring empty message from app " << app->config.app_id);
         return;
     }
     SyncRequestJson request;
     if (request.FromString(std::string(payload, static_cast<size_t>(payload_size))) &&
             request.type.Value() == "SYNC_REQ") {
+        log_debug("Received SYNC_REQ from app " << app->config.app_id);
         SendSync(*app);
     }
     (void)connection;
@@ -472,12 +517,15 @@ void OnIngressMessage(noPollCtx*, noPollConn*, noPollMsg* message, noPollPtr use
 {
     auto* ingress = static_cast<IngressEndpoint*>(user_data);
     if (nopoll_msg_opcode(message) != NOPOLL_BINARY_FRAME) {
+        log_debug("Ignoring non-binary message from ingress");
         return;
     }
     const auto* payload = reinterpret_cast<const uint8_t*>(nopoll_msg_get_payload(message));
     const int payload_size = nopoll_msg_get_payload_size(message);
     if (payload_size > 0) {
         PublishAudio(*ingress->shared, payload, static_cast<size_t>(payload_size));
+    } else {
+        log_debug("Ignoring empty message from ingress");
     }
 }
 
@@ -488,6 +536,7 @@ nopoll_bool OnIngressReady(noPollCtx*, noPollConn* connection, noPollPtr user_da
     nopoll_conn_set_on_close(connection, [](noPollCtx*, noPollConn*, noPollPtr data) {
         auto* endpoint = static_cast<IngressEndpoint*>(data);
         SetUpstreamConnected(*endpoint->shared, false);
+        log_debug("Ingress connection closed");
     }, user_data);
     return nopoll_true;
 }
@@ -496,7 +545,7 @@ bool LoadConfig(const std::string& path, DaemonConfig* config)
 {
     std::ifstream input(path);
     if (!input) {
-        std::cerr << "Cannot open config " << path << '\n';
+        log_error("Cannot open config " << path << '\n');
         return false;
     }
     const std::string serialized((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
@@ -504,7 +553,7 @@ bool LoadConfig(const std::string& path, DaemonConfig* config)
     if (!parsed.FromString(serialized) || !parsed.inward.port.IsSet() ||
             !parsed.inward.certificate.IsSet() || !parsed.inward.private_key.IsSet() ||
             !parsed.apps.IsSet() || parsed.apps.Length() == 0) {
-        std::cerr << "Invalid daemon config: malformed JSON or missing required fields\n";
+        log_error("Invalid daemon config: malformed JSON or missing required fields\n");
         return false;
     }
 
@@ -513,7 +562,7 @@ bool LoadConfig(const std::string& path, DaemonConfig* config)
     config->private_key = parsed.inward.private_key.Value();
     if (config->inward_port == 0 || config->certificate.empty() ||
             config->private_key.empty()) {
-        std::cerr << "Invalid daemon config: inward port and TLS paths are required\n";
+        log_error("Invalid daemon config: inward port and TLS paths are required\n");
         return false;
     }
 
@@ -524,7 +573,7 @@ bool LoadConfig(const std::string& path, DaemonConfig* config)
                 !item.outward_port.IsSet() || item.app_id.Value().empty() ||
                 item.outward_address.Value().empty() || item.outward_port.Value() == 0 ||
                 item.outward_port.Value() == config->inward_port) {
-            std::cerr << "Invalid daemon config: each app needs appId, outwardAddress, and a distinct port\n";
+            log_error("Invalid daemon config: each app needs appId, outwardAddress, and a distinct port\n");
             return false;
         }
         const std::string app_id = item.app_id.Value();
@@ -535,7 +584,7 @@ bool LoadConfig(const std::string& path, DaemonConfig* config)
                     return existing.app_id == app_id || existing.outward_port == outward_port;
                 });
         if (duplicate) {
-            std::cerr << "Invalid daemon config: duplicate appId or outwardPort\n";
+            log_error("Invalid daemon config: duplicate appId or outwardPort\n");
             return false;
         }
         config->apps.emplace_back(app_id, item.outward_address.Value(), outward_port);
@@ -555,9 +604,10 @@ bool StartAppEndpoint(AppEndpoint& app)
     const std::string port = std::to_string(app.config.outward_port);
     app.listener = nopoll_listener_new_opts6(app.context, nullptr, app.config.outward_address.c_str(), port.c_str());
     if (!nopoll_conn_is_ok(app.listener)) {
-        std::cerr << "Failed to listen for app " << app.config.app_id << " on port " << port << '\n';
+        log_error("Failed to listen for app " << app.config.app_id << " on port " << port << '\n');
         return false;
     }
+    log_info("Listening for app " << app.config.app_id << " on port " << port << '\n');
     return true;
 }
 
@@ -565,10 +615,12 @@ bool StartIngress(IngressEndpoint& ingress, const DaemonConfig& config)
 {
     ingress.context = nopoll_ctx_new();
     if (ingress.context == nullptr) {
+        log_error("Failed to create ingress context\n");
         return false;
     }
     noPollConnOpts* options = nopoll_conn_opts_new();
     if (options == nullptr) {
+        log_error("Failed to create ingress connection options\n");
         return false;
     }
     nopoll_conn_opts_set_ssl_protocol(options, NOPOLL_METHOD_TLSV1_2);
@@ -585,7 +637,7 @@ bool StartIngress(IngressEndpoint& ingress, const DaemonConfig& config)
             ingress.context, options, "::1", port.c_str());
     nopoll_conn_opts_free(options);
     if (!nopoll_conn_is_ok(ingress.listener)) {
-        std::cerr << "Failed to listen for controlMgr WSS on port " << port << '\n';
+        log_error("Failed to listen for controlMgr WSS on port " << port << '\n');
         return false;
     }
     return true;
@@ -596,6 +648,7 @@ void StopEndpoint(AppEndpoint& app)
     if (app.context != nullptr) {
         nopoll_ctx_unref(app.context);
         app.context = nullptr;
+        log_info("Stopped app " << app.config.app_id << '\n');
     }
 }
 
@@ -604,6 +657,7 @@ void StopIngress(IngressEndpoint& ingress)
     if (ingress.context != nullptr) {
         nopoll_ctx_unref(ingress.context);
         ingress.context = nullptr;
+        log_info("Stopped ingress\n");
     }
 }
 
@@ -624,10 +678,11 @@ typedef enum ErrorCode_t {
 
 int main(int argc, char** argv)
 {
-    std::cout << "softmic-daemon v" << PROJECT_VERSION << std::endl;
+    log_info("softmic-daemon v" << PROJECT_VERSION);
     const std::string config_path = argc > 1 ? argv[1] : "/etc/softmic/softmic.json";
     DaemonConfig config;
     if (!LoadConfig(config_path, &config)) {
+        log_error("Failed to load configuration from " << config_path);
         return ERROR_CONFIG;
     }
 
@@ -640,10 +695,12 @@ int main(int argc, char** argv)
 
     IngressEndpoint ingress(&shared);
     if (!StartIngress(ingress, config)) {
+        log_error("Failed to start ingress endpoint");
         return ERROR_INGRESS;
     }
     for (auto& app : apps) {
         if (!StartAppEndpoint(*app)) {
+            log_error("Failed to start app endpoint");
             StopIngress(ingress);
             for (auto& started : apps) {
                 StopEndpoint(*started);
@@ -654,6 +711,7 @@ int main(int argc, char** argv)
 
     LifecycleWatcher lifecycle(shared);
     if (!lifecycle.Start()) {
+        log_error("Failed to start lifecycle watcher");
         StopIngress(ingress);
         for (auto& app : apps) {
             StopEndpoint(*app);
@@ -671,6 +729,7 @@ int main(int argc, char** argv)
         }
     }
 
+    log_info("Stopping softmic-daemon");
     StopIngress(ingress);
     for (auto& app : apps) {
         StopEndpoint(*app);

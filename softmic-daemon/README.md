@@ -31,9 +31,73 @@ WebSocket-library dependency.
 Set `SB_SOFTMIC_LOG_LEVEL` to `ERROR`, `WARNING`, `INFO`, or `DEBUG` to filter
 Larboard microphone-client logs independently. The default is `WARNING`.
 
-Enable `SOFTMIC_BUILD_TEST_APP` to build and install `softmic-test-app`, a
-console client for exercising an app's outward WebSocket endpoint without
-running Larboard:
+Daemon debug logging is disabled by default. Set `SOFTMIC_DEBUG=1` (or `true`)
+to enable `log_debug` messages. For a manual run:
+
+```sh
+SOFTMIC_DEBUG=1 /usr/bin/softmic-daemon /etc/softmic/softmic.json
+```
+
+For systemd, create an override with `systemctl edit softmic-daemon.service`:
+
+```ini
+[Service]
+Environment=SOFTMIC_DEBUG=1
+```
+
+Then restart the service for the setting to take effect.
+
+## TLS Certificate Setup
+
+Generate the key and self-signed certificate outside the source tree. This
+example covers the default `localhost` URL plus loopback IPv4 and IPv6; add a
+SAN for the actual host or IP if controlMgr connects using a different name.
+
+Sample steps to run on target platform:
+```sh
+umask 077
+mkdir -p /tmp/softmic-certs
+openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
+	-keyout /tmp/softmic-certs/server.key \
+	-out /tmp/softmic-certs/server.crt \
+	-subj "/CN=localhost" \
+	-addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1" \
+	-addext "basicConstraints=critical,CA:TRUE"
+chmod 600 /tmp/softmic-certs/server.key
+```
+
+Install the files at the paths configured in `config/softmic.json` (default:
+`/etc/softmic/server.crt` and `/etc/softmic/server.key`). The service runs as
+`softmic`, so make the key readable by that account but not other users. Also
+install `server.crt` as a trust anchor in the device's OpenSSL default trust
+store used by xr-voice-sdk. On systems with `update-ca-certificates`, for
+example:
+
+```sh
+addgroup -S softmic
+adduser -S -D -H -G softmic -s /sbin/nologin softmic
+systemctl restart softmic-daemon.service
+
+mkdir -p /etc/softmic
+cp /tmp/softmic-certs/server.crt /etc/softmic/server.crt
+cp /tmp/softmic-certs/server.key /etc/softmic/server.key
+chown root:softmic /etc/softmic /etc/softmic/server.crt /etc/softmic/server.key
+chmod 0750 /etc/softmic
+chmod 0644 /etc/softmic/server.crt
+chmod 0640 /etc/softmic/server.key
+mkdir -p /usr/local/share/ca-certificates
+cp /tmp/softmic-certs/server.crt /usr/local/share/ca-certificates/softmic-local.crt
+chmod 0644 /usr/local/share/ca-certificates/softmic-local.crt
+update-ca-certificates
+```
+
+The certificate's SAN must match the host in the configured `aowss://` URL;
+do not disable certificate or hostname verification to work around a mismatch.
+
+## Sample Test App
+
+Enable `SOFTMIC_BUILD_TEST_APP` when configuring, then build and run the
+console client:
 
 ```sh
 cmake -S . -B build -DSOFTMIC_BUILD_TEST_APP=ON
@@ -62,10 +126,15 @@ PR = "r0"
 
 S = "${WORKDIR}/git/softmic-daemon"
 
-inherit cmake pkgconfig
+inherit cmake pkgconfig systemd useradd
 
-DEPENDS += "openssl nopoll"
-RDEPENDS:${PN} += "openssl nopoll"
+USERADD_PACKAGES = "${PN}"
+GROUPADD_PARAM:${PN} = "--system softmic"
+USERADD_PARAM:${PN} = "--system --home-dir /nonexistent --no-create-home --shell /sbin/nologin --gid softmic softmic"
+SYSTEMD_SERVICE:${PN} = "softmic-daemon.service"
+
+DEPENDS += "openssl nopoll wpeframework"
+RDEPENDS:${PN} += "openssl nopoll wpeframework"
 
 EXTRA_OECMAKE += "-DCMAKE_BUILD_TYPE=Release -DSOFTMIC_BUILD_TEST_APP=ON"
 
