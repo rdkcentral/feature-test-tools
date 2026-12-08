@@ -5,10 +5,10 @@ Source(s) to Application layer for Testing purpose - specifically to unblock
 YouTube pre-cert requirements mandatory to community stack. It should not be
 used in production.
 
-`softmic-daemon` accepts the controlMgr AOWS stream over WSS and exposes one
-plain WebSocket listener per configured app. Forwarding is enabled only while
-the corresponding app ID is in the LifecycleManager `ACTIVE` state and an
-upstream WebSocket is connected.
+`softmic-daemon` accepts the controlMgr AOWS stream over WSS on IPv4 and IPv6
+loopback, and exposes one plain WebSocket listener per configured app on both
+address families. Forwarding is enabled only while the corresponding app ID is
+in the LifecycleManager `ACTIVE` state and an upstream WebSocket is connected.
 
 The app listener is intentionally unauthenticated. Each app config must set
 both `outwardAddress` (IPv6) and `outwardAddressV4` (IPv4); both listeners use

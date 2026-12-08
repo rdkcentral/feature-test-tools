@@ -123,7 +123,7 @@ struct IngressEndpoint {
 
     SharedState* shared;
     noPollCtx* context = nullptr;
-    noPollConn* listener = nullptr;
+    std::vector<noPollConn*> listeners;
 };
 
 bool IsConfiguredApp(const SharedState& state, const std::string& app_id)
@@ -675,16 +675,32 @@ bool StartIngress(IngressEndpoint& ingress, const DaemonConfig& config)
     nopoll_ctx_set_on_msg(ingress.context, OnIngressMessage, &ingress);
     const std::string port = std::to_string(config.inward_port);
     errno = 0;
-    ingress.listener = nopoll_listener_tls_new_opts6(
+    noPollConn* ipv6_listener = nopoll_listener_tls_new_opts6(
             ingress.context, options, "::1", port.c_str());
-    const int listen_error = errno;
-    nopoll_conn_opts_free(options);
-    if (ingress.listener == nullptr || !nopoll_conn_is_ok(ingress.listener)) {
+    if (ipv6_listener == nullptr || !nopoll_conn_is_ok(ipv6_listener)) {
+        const int listen_error = errno;
         log_error("Failed to listen for controlMgr WSS on [::1]:" << port
                   << "; errno=" << listen_error << " (" << std::strerror(listen_error) << ")\n");
+        nopoll_conn_opts_free(options);
         return false;
     }
-    log_info("Listening for controlMgr WSS on [::1]:" << port << '\n');
+    ingress.listeners.push_back(ipv6_listener);
+
+    errno = 0;
+    noPollConn* ipv4_listener = nopoll_listener_tls_new_opts(
+            ingress.context, options, "127.0.0.1", port.c_str());
+    if (ipv4_listener == nullptr || !nopoll_conn_is_ok(ipv4_listener)) {
+        const int listen_error = errno;
+        log_error("Failed to listen for controlMgr WSS on 127.0.0.1:" << port
+                  << "; errno=" << listen_error << " (" << std::strerror(listen_error) << ")\n");
+        nopoll_conn_opts_free(options);
+        return false;
+    }
+    ingress.listeners.push_back(ipv4_listener);
+    nopoll_conn_opts_free(options);
+
+    log_info("Listening for controlMgr WSS on [::1]:" << port
+             << " and 127.0.0.1:" << port << '\n');
     return true;
 }
 
