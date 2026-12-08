@@ -1,0 +1,14 @@
+{
+  "inward": {
+    "port": 9880,
+    "certificate": "/etc/softmic/server.crt",
+    "privateKey": "/etc/softmic/server.key"
+  },
+  "apps": [
+    {
+      "appId": "replace-with-lifecycle-app-id",
+      "outwardAddress": "::1",
+      "outwardPort": 9881
+    }
+  ]
+}
