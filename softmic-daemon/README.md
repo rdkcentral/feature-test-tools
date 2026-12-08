@@ -34,3 +34,25 @@ Larboard microphone-client logs independently. The default is `WARNING`.
 The initial PoC requires a lifecycle transition after daemon startup; querying
 the current active-app snapshot and recovery after a daemon crash are not yet
 implemented.
+
+### Sample bitbake recipe to build this
+
+```bitbake
+SUMMARY = "softmic-daemon PoC"
+DESCRIPTION = "Stream raw Voice input audio to local application containers"
+LICENSE = "CLOSED"
+
+SRC_URI = "${CMF_GITHUB_ROOT}/feature-test-tools;${CMF_GITHUB_SRC_URI_SUFFIX}"
+SRCREV = "${AUTOREV}"  <=== Replace with SHA
+PV = "0.0.1"
+PR = "r0"
+
+S = "${WORKDIR}/git/firebolt-test-app/softmic-daemon"
+
+inherit cmake pkgconfig
+
+DEPENDS += "openssl nopoll"
+RDEPENDS:${PN} += "openssl nopoll"
+
+EXTRA_OECMAKE += "-DCMAKE_BUILD_TYPE=Release"
+```
