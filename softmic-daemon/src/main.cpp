@@ -66,11 +66,13 @@ constexpr char kLifecycleCallsign[] = "org.rdk.LifecycleManager.1";
 volatile std::sig_atomic_t g_running = 1;
 
 struct AppConfig {
-    AppConfig(std::string id, std::string address, uint16_t port)
-              : app_id(std::move(id)), outward_address(std::move(address)), outward_port(port) {}
+    AppConfig(std::string id, std::string ipv6_address, std::string ipv4_address, uint16_t port)
+              : app_id(std::move(id)), outward_address(std::move(ipv6_address)),
+                outward_address_v4(std::move(ipv4_address)), outward_port(port) {}
 
     std::string app_id;
     std::string outward_address;
+    std::string outward_address_v4;
     uint16_t outward_port = 0;
 };
 
@@ -104,7 +106,7 @@ struct AppEndpoint {
     AppConfig config;
     SharedState* shared;
     noPollCtx* context = nullptr;
-    noPollConn* listener = nullptr;
+    std::vector<noPollConn*> listeners;
     noPollConn* client = nullptr;
     bool client_pending = false;
     std::mutex mutex;
@@ -247,6 +249,7 @@ struct AppConfigJson : public WPEFramework::Core::JSON::Container {
             : WPEFramework::Core::JSON::Container(),
                 app_id(other.app_id),
                 outward_address(other.outward_address),
+                outward_address_v4(other.outward_address_v4),
                 outward_port(other.outward_port) {
         Init();
     }
@@ -254,18 +257,24 @@ struct AppConfigJson : public WPEFramework::Core::JSON::Container {
     AppConfigJson& operator=(const AppConfigJson& other) {
         app_id = other.app_id;
         outward_address = other.outward_address;
+        outward_address_v4 = other.outward_address_v4;
         outward_port = other.outward_port;
         return *this;
     }
 
     WPEFramework::Core::JSON::String app_id;
     WPEFramework::Core::JSON::String outward_address;
+    WPEFramework::Core::JSON::String outward_address_v4;
     WPEFramework::Core::JSON::DecUInt16 outward_port;
 
  private:
     void Init() {
+        if (std::getenv("THUNDER_ACCESS") == nullptr) {
+            log_error("THUNDER_ACCESS environment variable is not set(e.g: THUNDER_ACCESS=127.0.0.1:9998).");
+        }
         Add(_T("appId"), &app_id);
         Add(_T("outwardAddress"), &outward_address);
+        Add(_T("outwardAddressV4"), &outward_address_v4);
         Add(_T("outwardPort"), &outward_port);
         log_debug("AppConfigJson initialized for app " << app_id.Value() << " at " << outward_address.Value() << ":" << outward_port.Value());
     }
@@ -571,10 +580,12 @@ bool LoadConfig(const std::string& path, DaemonConfig* config)
     while (app_iterator.Next()) {
         const AppConfigJson& item = app_iterator.Current();
         if (!item.app_id.IsSet() || !item.outward_address.IsSet() ||
+                !item.outward_address_v4.IsSet() ||
                 !item.outward_port.IsSet() || item.app_id.Value().empty() ||
-                item.outward_address.Value().empty() || item.outward_port.Value() == 0 ||
+                item.outward_address.Value().empty() || item.outward_address_v4.Value().empty() ||
+                item.outward_port.Value() == 0 ||
                 item.outward_port.Value() == config->inward_port) {
-            log_error("Invalid daemon config: each app needs appId, outwardAddress, and a distinct port\n");
+            log_error("Invalid daemon config: each app needs appId, outwardAddress, outwardAddressV4, and a distinct port\n");
             return false;
         }
         const std::string app_id = item.app_id.Value();
@@ -588,7 +599,8 @@ bool LoadConfig(const std::string& path, DaemonConfig* config)
             log_error("Invalid daemon config: duplicate appId or outwardPort\n");
             return false;
         }
-        config->apps.emplace_back(app_id, item.outward_address.Value(), outward_port);
+        config->apps.emplace_back(app_id, item.outward_address.Value(),
+                      item.outward_address_v4.Value(), outward_port);
     }
     return true;
 }
@@ -603,12 +615,26 @@ bool StartAppEndpoint(AppEndpoint& app)
     nopoll_ctx_set_on_ready(app.context, OnAppReady, &app);
     nopoll_ctx_set_on_msg(app.context, OnAppMessage, &app);
     const std::string port = std::to_string(app.config.outward_port);
-    app.listener = nopoll_listener_new_opts6(app.context, nullptr, app.config.outward_address.c_str(), port.c_str());
-    if (!nopoll_conn_is_ok(app.listener)) {
-        log_error("Failed to listen for app " << app.config.app_id << " on port " << port << '\n');
+    noPollConn* ipv6_listener = nopoll_listener_new_opts6(
+        app.context, nullptr, app.config.outward_address.c_str(), port.c_str());
+    if (ipv6_listener == nullptr || !nopoll_conn_is_ok(ipv6_listener)) {
+        log_error("Failed to listen for app " << app.config.app_id << " on IPv6 address "
+                  << app.config.outward_address << ':' << port << '\n');
         return false;
     }
-    log_info("Listening for app " << app.config.app_id << " on port " << port << '\n');
+    app.listeners.push_back(ipv6_listener);
+
+    noPollConn* ipv4_listener = nopoll_listener_new_opts(
+        app.context, nullptr, app.config.outward_address_v4.c_str(), port.c_str());
+    if (ipv4_listener == nullptr || !nopoll_conn_is_ok(ipv4_listener)) {
+        log_error("Failed to listen for app " << app.config.app_id << " on IPv4 address "
+                  << app.config.outward_address_v4 << ':' << port << '\n');
+        return false;
+    }
+    app.listeners.push_back(ipv4_listener);
+    log_info("Listening for app " << app.config.app_id << " on ["
+             << app.config.outward_address << "]:" << port << " and "
+             << app.config.outward_address_v4 << ':' << port << '\n');
     return true;
 }
 

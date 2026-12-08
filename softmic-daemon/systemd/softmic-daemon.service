@@ -7,6 +7,8 @@ Wants=WPEFramework.service
 Type=simple
 User=softmic
 Group=softmic
+#Environment=SOFTMIC_DEBUG=true
+Environment=THUNDER_ACCESS=127.0.0.1:9998
 ExecStart=/usr/bin/softmic-daemon /etc/softmic/softmic.json
 Restart=on-failure
 RestartSec=2

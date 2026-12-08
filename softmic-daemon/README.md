@@ -10,10 +10,12 @@ plain WebSocket listener per configured app. Forwarding is enabled only while
 the corresponding app ID is in the LifecycleManager `ACTIVE` state and an
 upstream WebSocket is connected.
 
-The app listener is intentionally unauthenticated. Bind `outwardAddress` only
-to an interface reachable by the intended app containers. The supplied
-configuration uses `::1` as a safe local default; replace it with the private
-IPv6 address reachable from the containers.
+The app listener is intentionally unauthenticated. Each app config must set
+both `outwardAddress` (IPv6) and `outwardAddressV4` (IPv4); both listeners use
+the configured `outwardPort`. Bind these only to interfaces reachable by the
+intended app containers. The supplied configuration uses `::1` and
+`127.0.0.1` as safe local defaults; replace them with the private addresses
+reachable from the containers when needed.
 
 Configure controlMgr's AOWS destination as
 `aowss://localhost:<inward.port>/mic`. The daemon certificate must be trusted
@@ -89,6 +91,15 @@ mkdir -p /usr/local/share/ca-certificates
 cp /tmp/softmic-certs/server.crt /usr/local/share/ca-certificates/softmic-local.crt
 chmod 0644 /usr/local/share/ca-certificates/softmic-local.crt
 update-ca-certificates
+
+ls -ld /etc/softmic
+ls -l /etc/softmic/server.key
+id softmic
+
+chown root:softmic /etc/softmic /etc/softmic/server.key
+chmod 0750 /etc/softmic
+chmod 0640 /etc/softmic/server.key
+systemctl restart softmic-daemon.service
 ```
 
 The certificate's SAN must match the host in the configured `aowss://` URL;
@@ -102,15 +113,22 @@ console client:
 ```sh
 cmake -S . -B build -DSOFTMIC_BUILD_TEST_APP=ON
 cmake --build build --target softmic-test-app
-softmic-test-app <daemon-address> <outward-port> [/mic]
+softmic-test-app 127.0.0.1 9881 /mic
 ```
 
-It sends `SYNC_REQ`, prints returned SYNC/control messages, and reports the
-size and cumulative byte count of each binary audio frame. Stop it with Ctrl-C.
+This matches the sample `outwardAddressV4` and `outwardPort` in
+`config/softmic.json`. If you change those settings, pass the matching address
+and port. The client sends `SYNC_REQ`, prints returned SYNC/control messages,
+and reports the size and cumulative byte count of each binary audio frame.
+Stop it with Ctrl-C.
 
 The initial PoC requires a lifecycle transition after daemon startup; querying
 the current active-app snapshot and recovery after a daemon crash are not yet
 implemented.
+
+The systemd unit connects to Thunder JSON-RPC at `127.0.0.1:9998` using
+`THUNDER_ACCESS`. If Thunder uses a different address on the target, override
+that environment variable in a systemd drop-in before starting the daemon.
 
 ### Sample bitbake recipe to build this
 
