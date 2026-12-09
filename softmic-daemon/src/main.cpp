@@ -904,7 +904,7 @@ int main(int argc, char** argv)
     log_info("softmic-daemon v" << PROJECT_VERSION);
     if (std::getenv("THUNDER_ACCESS") == nullptr) {
         log_error("THUNDER_ACCESS environment variable is not set (e.g: THUNDER_ACCESS=127.0.0.1:9998).");
-        CleanupAndExit(ingress, apps, ERROR_CONFIG);
+        return ERROR_APP;
     }
 
     SharedState shared;
