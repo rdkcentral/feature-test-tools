@@ -43,14 +43,15 @@ find_package(Threads REQUIRED)
 find_package(PkgConfig REQUIRED)
 find_package(WPEFrameworkCOM CONFIG REQUIRED)
 
-pkg_check_modules(NOPOLL REQUIRED IMPORTED_TARGET nopoll)
+pkg_check_modules(LWS REQUIRED IMPORTED_TARGET libwebsockets)
 pkg_check_modules(WPEFRAMEWORKCORE REQUIRED IMPORTED_TARGET WPEFrameworkCore)
 pkg_check_modules(WPEFRAMEWORKWEBSOCKET REQUIRED IMPORTED_TARGET WPEFrameworkWebSocket)
+
 option(SOFTMIC_BUILD_TEST_APP "Build the softmic WebSocket sample client" OFF)
 
 add_executable(softmic-daemon src/main.cpp)
 
-target_compile_features(softmic-daemon PRIVATE cxx_std_14)
+target_compile_features(softmic-daemon PRIVATE cxx_std_17)
 target_compile_options(softmic-daemon PRIVATE
     -Wall
     -Wextra
@@ -59,7 +60,7 @@ target_compile_options(softmic-daemon PRIVATE
 )
 target_compile_definitions(softmic-daemon PRIVATE PROJECT_VERSION="${SOFTMIC_VERSION}")
 target_link_libraries(softmic-daemon PRIVATE
-    PkgConfig::NOPOLL
+    PkgConfig::LWS
     WPEFrameworkCOM
     PkgConfig::WPEFRAMEWORKWEBSOCKET
     PkgConfig::WPEFRAMEWORKCORE
@@ -74,9 +75,19 @@ install(FILES systemd/softmic-daemon.service DESTINATION /lib/systemd/system)
 
 if(SOFTMIC_BUILD_TEST_APP)
     add_executable(softmic-test-app src/test_client.cpp)
-    target_compile_features(softmic-test-app PRIVATE cxx_std_14)
-    target_compile_options(softmic-test-app PRIVATE -Wall -Wextra -Werror)
+    target_compile_features(softmic-test-app PRIVATE cxx_std_17)
+    target_compile_options(softmic-test-app PRIVATE
+        -Wall
+        -Wextra
+        -Werror
+        -Wno-error=unused-parameter
+    )
     target_compile_definitions(softmic-test-app PRIVATE PROJECT_VERSION="${SOFTMIC_VERSION}")
-    target_link_libraries(softmic-test-app PRIVATE PkgConfig::NOPOLL)
+    target_link_libraries(softmic-test-app PRIVATE
+        PkgConfig::LWS
+        OpenSSL::SSL
+        OpenSSL::Crypto
+        Threads::Threads
+    )
     install(TARGETS softmic-test-app RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()

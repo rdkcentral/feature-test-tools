@@ -19,15 +19,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#include <nopoll.h>
-#include <poll.h>
+#include <libwebsockets.h>
 
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #ifndef PROJECT_VERSION
 #define PROJECT_VERSION "0.0.1"
@@ -38,7 +40,9 @@ namespace {
 volatile std::sig_atomic_t g_running = 1;
 
 struct ClientState {
+    lws* wsi = nullptr;
     bool connected = false;
+    bool sync_req_sent = false;
     uint64_t audio_frames = 0;
     uint64_t audio_bytes = 0;
 };
@@ -48,68 +52,92 @@ void HandleSignal(int)
     g_running = 0;
 }
 
-void OnMessage(noPollCtx*, noPollConn*, noPollMsg* message, noPollPtr user_data)
+int ClientCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void* in, size_t len)
 {
-    auto* state = static_cast<ClientState*>(user_data);
-    const int payload_size = nopoll_msg_get_payload_size(message);
-    if (payload_size < 0) {
-        return;
+    const auto* proto = lws_get_protocol(wsi);
+    auto* state = proto != nullptr ? static_cast<ClientState*>(proto->user) : nullptr;
+    if (state == nullptr) {
+        return 0;
     }
 
-    const auto opcode = nopoll_msg_opcode(message);
-    if (opcode == NOPOLL_TEXT_FRAME) {
-        const char* payload = reinterpret_cast<const char*>(nopoll_msg_get_payload(message));
-        std::cout << "SYNC/control: ";
-        if (payload != nullptr) {
-            std::cout.write(payload, payload_size);
+    switch (reason) {
+        case LWS_CALLBACK_CLIENT_ESTABLISHED: {
+            state->connected = true;
+            state->sync_req_sent = false;
+            lws_callback_on_writable(wsi);
+            break;
         }
-        std::cout << std::endl;
-    } else if (opcode == NOPOLL_BINARY_FRAME) {
-        ++state->audio_frames;
-        state->audio_bytes += static_cast<uint64_t>(payload_size);
-        std::cout << "Audio frame " << state->audio_frames << ": " << payload_size
-                  << " bytes (" << state->audio_bytes << " total)" << std::endl;
+        case LWS_CALLBACK_CLIENT_WRITEABLE: {
+            if (!state->sync_req_sent) {
+                static constexpr std::string_view kSyncReq = R"({"type":"SYNC_REQ","version":1})";
+                std::vector<unsigned char> buf(LWS_PRE + kSyncReq.size());
+                std::memcpy(buf.data() + LWS_PRE, kSyncReq.data(), kSyncReq.size());
+                const int written = lws_write(wsi, buf.data() + LWS_PRE, kSyncReq.size(), LWS_WRITE_TEXT);
+                if (written < static_cast<int>(kSyncReq.size())) {
+                    std::cerr << "Failed to send SYNC_REQ\n";
+                    g_running = 0;
+                    return -1;
+                }
+                state->sync_req_sent = true;
+                std::cout << "Connected; sent SYNC_REQ" << std::endl;
+            }
+            break;
+        }
+        case LWS_CALLBACK_CLIENT_RECEIVE: {
+            if (in == nullptr || len == 0) {
+                break;
+            }
+            if (lws_frame_is_binary(wsi) == 0) {
+                std::cout << "SYNC/control: " << std::string_view(static_cast<const char*>(in), len) << std::endl;
+            } else {
+                ++state->audio_frames;
+                state->audio_bytes += static_cast<uint64_t>(len);
+                std::cout << "Audio frame " << state->audio_frames << ": " << len
+                          << " bytes (" << state->audio_bytes << " total)" << std::endl;
+            }
+            break;
+        }
+        case LWS_CALLBACK_CLIENT_CONNECTION_ERROR: {
+            std::cerr << "Connection error: "
+                      << (in != nullptr ? std::string_view(static_cast<const char*>(in), len) : "unknown")
+                      << std::endl;
+            state->connected = false;
+            state->wsi = nullptr;
+            g_running = 0;
+            break;
+        }
+        case LWS_CALLBACK_CLIENT_CLOSED: {
+            std::cout << "Disconnected" << std::endl;
+            state->connected = false;
+            state->wsi = nullptr;
+            g_running = 0;
+            break;
+        }
+        default:
+            break;
     }
+    return 0;
 }
 
-bool ParsePort(const char* value, std::string* port)
+bool ParsePort(const char* value, int* port)
 {
     char* end = nullptr;
     const long parsed = std::strtol(value, &end, 10);
     if (end == value || *end != '\0' || parsed <= 0 || parsed > 65535) {
         return false;
     }
-    *port = std::to_string(parsed);
+    *port = static_cast<int>(parsed);
     return true;
-}
-
-int CloseAndCleanup(noPollCtx* context, noPollConn* connection, bool send_close_frame, int exit_code)
-{
-    if (connection != nullptr) {
-        if (send_close_frame && nopoll_conn_is_ok(connection)) {
-            static const char close_reason[] = "test client stopped";
-            nopoll_conn_close_ext(connection, 1000, close_reason, sizeof(close_reason) - 1);
-        } else {
-            nopoll_conn_close(connection);
-        }
-        // Do NOT call nopoll_conn_unref(connection) here: nopoll_conn_close* already releases the connection ref.
-    }
-    if (context != nullptr) {
-        nopoll_ctx_unref(context);
-    }
-    nopoll_cleanup_library();
-    return exit_code;
 }
 
 }    // namespace
 
-typedef enum ErrorCode_t {
+enum ErrorCode {
     ERROR_NONE = 0,
     ERROR_USAGE = 2,
     ERROR_CONTEXT = 3,
-    ERROR_CONNECTION = 4,
-    ERROR_SOCKET = 5
-} ErrorCode_t;
+    ERROR_CONNECTION = 4
+};
 
 int main(int argc, char** argv)
 {
@@ -122,7 +150,7 @@ int main(int argc, char** argv)
         return ERROR_USAGE;
     }
 
-    std::string port;
+    int port = 0;
     if (!ParsePort(argv[2], &port)) {
         std::cerr << "Invalid port: " << argv[2] << '\n';
         return ERROR_USAGE;
@@ -134,67 +162,50 @@ int main(int argc, char** argv)
         return ERROR_USAGE;
     }
 
-    noPollCtx* context = nopoll_ctx_new();
-    if (context == nullptr) {
-        std::cerr << "Failed to create WebSocket context\n";
-        return CloseAndCleanup(nullptr, nullptr, false, ERROR_CONTEXT);
-    }
+    lws_set_log_level(LLL_ERR, nullptr);
 
     ClientState state;
-    nopoll_ctx_set_on_msg(context, OnMessage, &state);
+    const lws_protocols protocols[] = {
+        { "softmic-egress", ClientCallback, 0, 16384, 0, &state, 0 },
+        { nullptr, nullptr, 0, 0, 0, nullptr, 0 }
+    };
 
-    const bool is_ipv6 = host.find(':') != std::string::npos;
-    const std::string origin = is_ipv6
-        ? ("http://[" + host + "]:" + port)
-        : ("http://" + host + ":" + port);
+    lws_context_creation_info ctx_info {};
+    ctx_info.port = CONTEXT_PORT_NO_LISTEN;
+    ctx_info.protocols = protocols;
 
-    // Blocking connect completes TCP + WebSocket Upgrade handshake synchronously in noPoll 0.4.6
-    noPollConn* connection = is_ipv6
-        ? nopoll_conn_new_opts6(context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(), nullptr, origin.c_str())
-        : nopoll_conn_new_opts(context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(), nullptr, origin.c_str());
-
-    if (connection == nullptr || !nopoll_conn_is_ok(connection)) {
-        std::cerr << "Failed to connect to " << host << ':' << port << path << '\n';
-        return CloseAndCleanup(context, connection, false, ERROR_CONNECTION);
+    lws_context* context = lws_create_context(&ctx_info);
+    if (context == nullptr) {
+        std::cerr << "Failed to create libwebsockets context\n";
+        return ERROR_CONTEXT;
     }
 
-    if (!nopoll_conn_set_sock_block(nopoll_conn_socket(connection), nopoll_false)) {
-        std::cerr << "Failed to configure nonblocking WebSocket socket\n";
-        return CloseAndCleanup(context, connection, false, ERROR_SOCKET);
-    }
+    const std::string host_header = host + ":" + std::to_string(port);
+    lws_client_connect_info conn_info {};
+    conn_info.context = context;
+    conn_info.address = host.c_str();
+    conn_info.port = port;
+    conn_info.path = path.c_str();
+    conn_info.host = host_header.c_str();
+    conn_info.origin = host_header.c_str();
+    conn_info.protocol = nullptr;
+    conn_info.userdata = &state;
+    conn_info.ssl_connection = 0;
 
-    nopoll_conn_set_on_close(connection, [](noPollCtx*, noPollConn*, noPollPtr data) {
-        auto* client = static_cast<ClientState*>(data);
-        client->connected = false;
-        std::cout << "Disconnected" << std::endl;
-        g_running = 0;
-    }, &state);
-
-    static const char sync_request[] = "{\"type\":\"SYNC_REQ\",\"version\":1}";
-    const int sent = nopoll_conn_send_text(connection, sync_request, sizeof(sync_request) - 1);
-    if (sent != static_cast<int>(sizeof(sync_request) - 1)) {
-        std::cerr << "Failed to send SYNC_REQ\n";
-        return CloseAndCleanup(context, connection, false, ERROR_CONNECTION);
+    state.wsi = lws_client_connect_via_info(&conn_info);
+    if (state.wsi == nullptr) {
+        std::cerr << "Failed to initiate connection to " << host << ':' << port << path << '\n';
+        lws_context_destroy(context);
+        return ERROR_CONNECTION;
     }
-    state.connected = true;
-    std::cout << "Connected; sent SYNC_REQ" << std::endl;
 
     std::signal(SIGINT, HandleSignal);
     std::signal(SIGTERM, HandleSignal);
 
-    while (g_running != 0 && nopoll_conn_is_ok(connection)) {
-        struct pollfd pfd {};
-        pfd.fd = nopoll_conn_socket(connection);
-        pfd.events = POLLIN;
-        const int ready = ::poll(&pfd, 1, 50);
-        if (ready > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
-            noPollMsg* msg = nullptr;
-            while ((msg = nopoll_conn_get_msg(connection)) != nullptr) {
-                OnMessage(context, connection, msg, &state);
-                nopoll_msg_unref(msg);
-            }
-        }
+    while (g_running != 0) {
+        lws_service(context, 0);
     }
 
-    return CloseAndCleanup(context, connection, state.connected, ERROR_NONE);
+    lws_context_destroy(context);
+    return ERROR_NONE;
 }
