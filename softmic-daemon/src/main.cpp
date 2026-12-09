@@ -87,7 +87,6 @@ struct DaemonConfig {
 
 struct AudioFrame {
     std::vector<uint8_t> bytes;
-    size_t offset = 0;
 };
 
 struct AppEndpoint;
@@ -104,12 +103,17 @@ struct SharedState {
 
 struct AppEndpoint {
     AppEndpoint(AppConfig cfg, SharedState* shared_state)
-        : config(std::move(cfg)), shared(shared_state), vhost_name("app-" + config.app_id) {}
+        : config(std::move(cfg)),
+          shared(shared_state),
+          vhost_name_v4("app-v4-" + config.app_id),
+          vhost_name_v6("app-v6-" + config.app_id) {}
 
     AppConfig config;
     SharedState* shared;
-    std::string vhost_name;
-    lws_vhost* vhost = nullptr;
+    std::string vhost_name_v4;
+    std::string vhost_name_v6;
+    lws_vhost* vhost_v4 = nullptr;
+    lws_vhost* vhost_v6 = nullptr;
 
     std::mutex mutex;
     lws* client = nullptr;
@@ -175,8 +179,7 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
                 continue;
             }
             while (!app->queue.empty() && app->queued_bytes + size > kMaxQueuedAudioBytes) {
-                const auto& front = app->queue.front();
-                app->queued_bytes -= (front.bytes.size() - front.offset);
+                app->queued_bytes -= app->queue.front().bytes.size();
                 app->queue.pop_front();
             }
             if (size <= kMaxQueuedAudioBytes) {
@@ -427,6 +430,7 @@ class LifecycleWatcher {
     SharedState& state_;
     WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> link_;
 };
+
 std::optional<DaemonConfig> LoadConfig(const std::string& path)
 {
     std::ifstream input(path);
@@ -459,14 +463,18 @@ std::optional<DaemonConfig> LoadConfig(const std::string& path)
     auto app_iterator = parsed.apps.Elements();
     while (app_iterator.Next()) {
         const AppConfigJson& item = app_iterator.Current();
-        if (!item.app_id.IsSet() || !item.outward_address.IsSet() ||
-                !item.outward_address_v4.IsSet() || !item.outward_port.IsSet() ||
-                item.app_id.Value().empty() || item.outward_address.Value().empty() ||
-                item.outward_address_v4.Value().empty() || item.outward_port.Value() == 0 ||
-                item.outward_port.Value() == config.inward_port) {
-            log_error("Invalid daemon config: each app needs appId, outwardAddress, outwardAddressV4, and distinct port");
+        if (!item.app_id.IsSet() || !item.outward_address_v4.IsSet() || !item.outward_port.IsSet() ||
+                item.app_id.Value().empty() || item.outward_address_v4.Value().empty() ||
+                item.outward_port.Value() == 0 || item.outward_port.Value() == config.inward_port) {
+            log_error("Invalid daemon config: each app needs appId, outwardAddressV4, and distinct port");
             return std::nullopt;
         }
+#ifdef LWS_WITH_IPV6
+        if (!item.outward_address.IsSet() || item.outward_address.Value().empty()) {
+            log_error("Invalid daemon config: outwardAddress is required when IPv6 is enabled");
+            return std::nullopt;
+        }
+#endif
         const std::string app_id = item.app_id.Value();
         const uint16_t outward_port = item.outward_port.Value();
         const bool duplicate = std::any_of(
@@ -479,7 +487,10 @@ std::optional<DaemonConfig> LoadConfig(const std::string& path)
             return std::nullopt;
         }
         config.apps.push_back(AppConfig{
-            app_id, item.outward_address.Value(), item.outward_address_v4.Value(), outward_port
+            app_id,
+            item.outward_address.IsSet() ? item.outward_address.Value() : std::string(),
+            item.outward_address_v4.Value(),
+            outward_port
         });
     }
     return config;
@@ -546,7 +557,8 @@ int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void
     }
     return 0;
 }
-int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void* in, size_t len)
+
+int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void* in, size_t len)
 {
     const auto* proto = lws_get_protocol(wsi);
     auto* app = proto != nullptr ? static_cast<AppEndpoint*>(proto->user) : nullptr;
@@ -591,95 +603,61 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void* in
             break;
         }
         case LWS_CALLBACK_SERVER_WRITEABLE: {
-            bool send_sync = false;
-            {
-                std::lock_guard<std::mutex> lock(app->mutex);
-                if (app->client != wsi) {
-                    return 0;
-                }
-                send_sync = app->sync_pending;
+            std::lock_guard<std::mutex> state_lock(app->shared->mutex);
+            std::lock_guard<std::mutex> app_lock(app->mutex);
+
+            if (app->client != wsi) {
+                return 0;
             }
 
-            if (send_sync) {
-                bool is_active = false;
-                bool is_streaming = false;
-                uint64_t epoch = 0;
-                {
-                    std::lock_guard<std::mutex> lock(app->shared->mutex);
-                    is_active = (app->shared->active_app_id == app->config.app_id);
-                    is_streaming = is_active && app->shared->upstream_connected;
-                    epoch = app->shared->epoch;
-                }
+            const bool is_active = (app->shared->active_app_id == app->config.app_id);
+            const bool can_stream = is_active && app->shared->upstream_connected;
 
+            if (app->sync_pending) {
                 SyncMessageJson message;
                 message.type = "SYNC";
                 message.version = 1;
                 message.app_id = app->config.app_id;
                 message.active = is_active;
-                message.streaming = is_streaming;
-                message.epoch = epoch;
+                message.streaming = can_stream;
+                message.epoch = app->shared->epoch;
 
                 std::string serialized;
                 if (message.ToString(serialized)) {
                     std::vector<unsigned char> buf(LWS_PRE + serialized.size());
                     std::memcpy(buf.data() + LWS_PRE, serialized.data(), serialized.size());
                     const int written = lws_write(wsi, buf.data() + LWS_PRE, serialized.size(), LWS_WRITE_TEXT);
-                    if (written < static_cast<int>(serialized.size())) {
+                    if (written != static_cast<int>(serialized.size())) {
                         return -1;
                     }
-                    bool state_unchanged = false;
-                    {
-                        std::lock_guard<std::mutex> lock(app->shared->mutex);
-                        state_unchanged = (app->shared->epoch == epoch);
-                    }
-                    std::lock_guard<std::mutex> lock(app->mutex);
-                    app->sync_pending = !state_unchanged;
-                    if (app->sync_pending || !app->queue.empty()) {
+                    app->sync_pending = false;
+                    if (!app->queue.empty()) {
                         lws_callback_on_writable(wsi);
                     }
                 }
                 break;
             }
 
-            bool can_stream = false;
-            {
-                std::lock_guard<std::mutex> lock(app->shared->mutex);
-                can_stream = (app->shared->active_app_id == app->config.app_id) &&
-                             app->shared->upstream_connected;
+            if (!can_stream) {
+                app->queue.clear();
+                app->queued_bytes = 0;
+                break;
             }
 
-            AudioFrame frame;
-            {
-                std::lock_guard<std::mutex> lock(app->mutex);
-                if (app->client != wsi || app->queue.empty()) {
-                    break;
-                }
-                if (!can_stream) {
-                    app->queue.clear();
-                    app->queued_bytes = 0;
-                    break;
-                }
-                frame = std::move(app->queue.front());
+            if (!app->queue.empty()) {
+                AudioFrame frame = std::move(app->queue.front());
                 app->queue.pop_front();
-                app->queued_bytes -= (frame.bytes.size() - frame.offset);
-            }
+                app->queued_bytes -= frame.bytes.size();
 
-            const size_t remaining = frame.bytes.size() - frame.offset;
-            std::vector<unsigned char> buf(LWS_PRE + remaining);
-            std::memcpy(buf.data() + LWS_PRE, frame.bytes.data() + frame.offset, remaining);
-            const int written = lws_write(wsi, buf.data() + LWS_PRE, remaining, LWS_WRITE_BINARY);
-            if (written < 0) {
-                return -1;
-            }
-
-            std::lock_guard<std::mutex> lock(app->mutex);
-            if (static_cast<size_t>(written) < remaining) {
-                frame.offset += static_cast<size_t>(written);
-                app->queued_bytes += (frame.bytes.size() - frame.offset);
-                app->queue.push_front(std::move(frame));
-            }
-            if (!app->queue.empty() && app->client == wsi) {
-                lws_callback_on_writable(wsi);
+                std::vector<unsigned char> buf(LWS_PRE + frame.bytes.size());
+                std::memcpy(buf.data() + LWS_PRE, frame.bytes.data(), frame.bytes.size());
+                const int written = lws_write(wsi, buf.data() + LWS_PRE, frame.bytes.size(), LWS_WRITE_BINARY);
+                if (written != static_cast<int>(frame.bytes.size())) {
+                    return -1;
+                }
+                if (!app->queue.empty()) {
+                    lws_callback_on_writable(wsi);
+                }
             }
             break;
         }
@@ -698,18 +676,20 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void* in
     }
     return 0;
 }
+
 void SignalHandler(int) { g_running = 0; }
 
-int CleanupAndExit(SharedState& shared, lws_context* context, int exit_code)
+void CleanupResources(SharedState& shared, std::unique_ptr<LifecycleWatcher>& lifecycle, lws_context*& context)
 {
+    lifecycle.reset();
     {
         std::lock_guard<std::mutex> lock(shared.mutex);
         shared.lws_ctx = nullptr;
     }
     if (context != nullptr) {
         lws_context_destroy(context);
+        context = nullptr;
     }
-    std::_Exit(exit_code);
 }
 
 }    // namespace
@@ -766,13 +746,15 @@ int main(int argc, char** argv)
         shared.lws_ctx = context;
     }
 
+    std::unique_ptr<LifecycleWatcher> lifecycle;
+
     const lws_protocols ingress_protocols[] = {
         { "aows-ingress", IngressCallback, 0, 16384, 0, &ingress, 0 },
         { nullptr, nullptr, 0, 0, 0, nullptr, 0 }
     };
     lws_context_creation_info ingress_vhost_info {};
     ingress_vhost_info.port = config->inward_port;
-    ingress_vhost_info.iface = nullptr;
+    ingress_vhost_info.iface = "127.0.0.1";
     ingress_vhost_info.protocols = ingress_protocols;
     ingress_vhost_info.vhost_name = "ingress-wss";
     ingress_vhost_info.ssl_cert_filepath = config->certificate.c_str();
@@ -781,10 +763,11 @@ int main(int argc, char** argv)
 
     ingress.vhost = lws_create_vhost(context, &ingress_vhost_info);
     if (ingress.vhost == nullptr) {
-        log_error("Failed to start TLS ingress vhost on port " << config->inward_port);
-        return CleanupAndExit(shared, context, ERROR_INGRESS);
+        log_error("Failed to start TLS ingress vhost on 127.0.0.1:" << config->inward_port);
+        CleanupResources(shared, lifecycle, context);
+        return ERROR_INGRESS;
     }
-    log_info("Listening for controlMgr WSS on [::]:" << config->inward_port << " (TLS enforced)");
+    log_info("Listening for controlMgr WSS on 127.0.0.1:" << config->inward_port << " (TLS enforced)");
 
     std::vector<std::array<lws_protocols, 2>> app_protocol_tables(apps.size());
     for (size_t i = 0; i < apps.size(); ++i) {
@@ -795,18 +778,37 @@ int main(int argc, char** argv)
             nullptr, nullptr, 0, 0, 0, nullptr, 0
         };
 
-        lws_context_creation_info app_vhost_info {};
-        app_vhost_info.port = apps[i]->config.outward_port;
-        app_vhost_info.iface = apps[i]->config.outward_address_v4.c_str();
-        app_vhost_info.protocols = app_protocol_tables[i].data();
-        app_vhost_info.vhost_name = apps[i]->vhost_name.c_str();
+        lws_context_creation_info app_vhost_v4 {};
+        app_vhost_v4.port = apps[i]->config.outward_port;
+        app_vhost_v4.iface = apps[i]->config.outward_address_v4.c_str();
+        app_vhost_v4.protocols = app_protocol_tables[i].data();
+        app_vhost_v4.vhost_name = apps[i]->vhost_name_v4.c_str();
 
-        apps[i]->vhost = lws_create_vhost(context, &app_vhost_info);
-        if (apps[i]->vhost == nullptr) {
-            log_error("Failed to start WS egress vhost for app " << apps[i]->config.app_id
+        apps[i]->vhost_v4 = lws_create_vhost(context, &app_vhost_v4);
+        if (apps[i]->vhost_v4 == nullptr) {
+            log_error("Failed to start IPv4 WS egress vhost for app " << apps[i]->config.app_id
                       << " on " << apps[i]->config.outward_address_v4 << ':' << apps[i]->config.outward_port);
-            return CleanupAndExit(shared, context, ERROR_APP);
+            CleanupResources(shared, lifecycle, context);
+            return ERROR_APP;
         }
+
+#ifdef LWS_WITH_IPV6
+        if (!apps[i]->config.outward_address.empty()) {
+            lws_context_creation_info app_vhost_v6 {};
+            app_vhost_v6.port = apps[i]->config.outward_port;
+            app_vhost_v6.iface = apps[i]->config.outward_address.c_str();
+            app_vhost_v6.protocols = app_protocol_tables[i].data();
+            app_vhost_v6.vhost_name = apps[i]->vhost_name_v6.c_str();
+
+            apps[i]->vhost_v6 = lws_create_vhost(context, &app_vhost_v6);
+            if (apps[i]->vhost_v6 == nullptr) {
+                log_error("Failed to start IPv6 WS egress vhost for app " << apps[i]->config.app_id
+                          << " on [" << apps[i]->config.outward_address << "]:" << apps[i]->config.outward_port);
+                CleanupResources(shared, lifecycle, context);
+                return ERROR_APP;
+            }
+        }
+#endif
         log_info("Listening for app " << apps[i]->config.app_id << " on "
                  << apps[i]->config.outward_address_v4 << ':' << apps[i]->config.outward_port << " (plain WS)");
     }
@@ -816,13 +818,15 @@ int main(int argc, char** argv)
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     if (g_running == 0) {
-        return CleanupAndExit(shared, context, ERROR_NONE);
+        CleanupResources(shared, lifecycle, context);
+        return ERROR_NONE;
     }
 
-    LifecycleWatcher lifecycle(shared);
-    if (!lifecycle.Start()) {
+    lifecycle = std::make_unique<LifecycleWatcher>(shared);
+    if (!lifecycle->Start()) {
         log_error("Failed to start lifecycle watcher");
-        return CleanupAndExit(shared, context, ERROR_LIFECYCLE);
+        CleanupResources(shared, lifecycle, context);
+        return ERROR_LIFECYCLE;
     }
     log_info("LifecycleManager subscription active, Entering main event loop");
 
@@ -837,5 +841,6 @@ int main(int argc, char** argv)
     }
 
     log_info("Stopping softmic-daemon");
-    return CleanupAndExit(shared, context, ERROR_NONE);
+    CleanupResources(shared, lifecycle, context);
+    return ERROR_NONE;
 }
