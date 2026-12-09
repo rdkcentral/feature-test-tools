@@ -42,6 +42,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include <chrono>
 
 #ifndef PROJECT_VERSION
 #define PROJECT_VERSION "0.0.1"
@@ -718,7 +719,6 @@ namespace {
 		for (noPollConn* listener : app.listeners) {
 			if (listener != nullptr) {
 				nopoll_conn_close(listener);
-				nopoll_conn_unref(listener);
 			}
 		}
 		app.listeners.clear();
@@ -742,7 +742,6 @@ namespace {
 		for (noPollConn* listener : ingress.listeners) {
 			if (listener != nullptr) {
 				nopoll_conn_close(listener);
-				nopoll_conn_unref(listener);
 			}
 		}
 		ingress.listeners.clear();
@@ -881,7 +880,6 @@ namespace {
 			StopEndpoint(*app);
 		}
 		nopoll_cleanup_library();
-		WPEFramework::Core::Singleton::Dispose();
 		std::_Exit(exit_code);
 	}
 
@@ -897,62 +895,79 @@ typedef enum ErrorCode_t {
 
 int main(int argc, char** argv)
 {
-	std::setvbuf(stdout, nullptr, _IONBF, 0);
-	std::setvbuf(stderr, nullptr, _IONBF, 0);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
 
-	log_info("softmic-daemon v" << PROJECT_VERSION);
-	if (std::getenv("THUNDER_ACCESS") == nullptr) {
-		log_error("THUNDER_ACCESS environment variable is not set (e.g: THUNDER_ACCESS=127.0.0.1:9998).");
-	}
+    std::signal(SIGINT, SignalHandler);
+    std::signal(SIGTERM, SignalHandler);
 
-	SharedState shared;
-	IngressEndpoint ingress(&shared);
-	std::vector<std::unique_ptr<AppEndpoint>> apps;
+    log_info("softmic-daemon v" << PROJECT_VERSION);
+    if (std::getenv("THUNDER_ACCESS") == nullptr) {
+        log_error("THUNDER_ACCESS environment variable is not set (e.g: THUNDER_ACCESS=127.0.0.1:9998).");
+        CleanupAndExit(ingress, apps, ERROR_CONFIG);
+    }
 
-	const std::string config_path = argc > 1 ? argv[1] : "/etc/softmic/softmic.json";
-	DaemonConfig config;
-	if (!LoadConfig(config_path, &config)) {
-		log_error("Failed to load configuration from " << config_path);
-		return CleanupAndExit(ingress, apps, ERROR_CONFIG);
-	}
+    SharedState shared;
+    IngressEndpoint ingress(&shared);
+    std::vector<std::unique_ptr<AppEndpoint>> apps;
 
-	for (const AppConfig& app_config : config.apps) {
-		apps.emplace_back(new AppEndpoint(app_config, &shared));
-		shared.apps.push_back(apps.back().get());
-	}
-	if (!StartIngress(ingress, config)) {
-		log_error("Failed to start ingress endpoint");
-		return CleanupAndExit(ingress, apps, ERROR_INGRESS);
-	}
-	for (auto& app : apps) {
-		if (!StartAppEndpoint(*app)) {
-			log_error("Failed to start app endpoint");
-			return CleanupAndExit(ingress, apps, ERROR_APP);
-		}
-	}
-	LifecycleWatcher lifecycle(shared);
-	if (!lifecycle.Start()) {
-		log_error("Failed to start lifecycle watcher");
-		return CleanupAndExit(ingress, apps, ERROR_LIFECYCLE);
-	}
-	std::signal(SIGINT, SignalHandler);
-	std::signal(SIGTERM, SignalHandler);
-	log_info("Entering main event loop");
-	while (g_running != 0) {
-		PollAndAcceptListeners(ingress.context, ingress.listeners, 10);
-		if (g_running == 0) {
-			break;
-		}
-		nopoll_loop_wait(ingress.context, 0);
-		for (auto& app : apps) {
-			if (g_running == 0) {
-				break;
-			}
-			PollAndAcceptListeners(app->context, app->listeners, 0);
-			nopoll_loop_wait(app->context, 0);
-			FlushAppQueue(*app);
-		}
-	}
-	log_info("Stopping softmic-daemon");
-	return CleanupAndExit(ingress, apps, ERROR_NONE);
+    const std::string config_path = argc > 1 ? argv[1] : "/etc/softmic/softmic.json";
+    DaemonConfig config;
+    if (!LoadConfig(config_path, &config)) {
+        log_error("Failed to load configuration from " << config_path);
+        return CleanupAndExit(ingress, apps, ERROR_CONFIG);
+    }
+
+    for (const AppConfig& app_config : config.apps) {
+        apps.emplace_back(new AppEndpoint(app_config, &shared));
+        shared.apps.push_back(apps.back().get());
+    }
+
+    if (!StartIngress(ingress, config)) {
+        log_error("Failed to start ingress endpoint");
+        return CleanupAndExit(ingress, apps, ERROR_INGRESS);
+    }
+
+    for (auto& app : apps) {
+        if (!StartAppEndpoint(*app)) {
+            log_error("Failed to start app endpoint");
+            return CleanupAndExit(ingress, apps, ERROR_APP);
+        }
+    }
+
+    LifecycleWatcher lifecycle(shared);
+    bool lifecycle_ready = false;
+    while (g_running != 0) {
+        if (lifecycle.Start()) {
+            lifecycle_ready = true;
+            log_info("LifecycleManager subscription active");
+            break;
+        }
+        log_info("Waiting for org.rdk.LifecycleManager.1 to activate...");
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+
+    if (!lifecycle_ready) {
+        return CleanupAndExit(ingress, apps, g_running == 0 ? ERROR_NONE : ERROR_LIFECYCLE);
+    }
+
+    log_info("Entering main event loop");
+    while (g_running != 0) {
+        PollAndAcceptListeners(ingress.context, ingress.listeners, 10);
+        if (g_running == 0) {
+            break;
+        }
+        nopoll_loop_wait(ingress.context, 0);
+        for (auto& app : apps) {
+            if (g_running == 0) {
+                break;
+            }
+            PollAndAcceptListeners(app->context, app->listeners, 0);
+            nopoll_loop_wait(app->context, 0);
+            FlushAppQueue(*app);
+        }
+    }
+
+    log_info("Stopping softmic-daemon");
+    return CleanupAndExit(ingress, apps, ERROR_NONE);
 }

@@ -20,6 +20,7 @@
  */
 
 #include <nopoll.h>
+#include <poll.h>
 
 #include <csignal>
 #include <cstdint>
@@ -45,28 +46,6 @@ struct ClientState {
 void HandleSignal(int)
 {
     g_running = 0;
-}
-
-nopoll_bool OnReady(noPollCtx*, noPollConn* connection, noPollPtr user_data)
-{
-    auto* state = static_cast<ClientState*>(user_data);
-    static const char sync_request[] = "{\"type\":\"SYNC_REQ\",\"version\":1}";
-    const int sent = nopoll_conn_send_text(connection, sync_request, sizeof(sync_request) - 1);
-    if (sent != static_cast<int>(sizeof(sync_request) - 1)) {
-        std::cerr << "Failed to send SYNC_REQ\n";
-        g_running = 0;
-        return nopoll_false;
-    }
-
-    state->connected = true;
-    std::cout << "Connected; sent SYNC_REQ" << std::endl;
-    nopoll_conn_set_on_close(connection, [](noPollCtx*, noPollConn*, noPollPtr data) {
-        auto* client = static_cast<ClientState*>(data);
-        client->connected = false;
-        std::cout << "Disconnected" << std::endl;
-        g_running = 0;
-    }, user_data);
-    return nopoll_true;
 }
 
 void OnMessage(noPollCtx*, noPollConn*, noPollMsg* message, noPollPtr user_data)
@@ -113,7 +92,7 @@ int CloseAndCleanup(noPollCtx* context, noPollConn* connection, bool send_close_
         } else {
             nopoll_conn_close(connection);
         }
-        nopoll_conn_unref(connection);
+        // Do NOT call nopoll_conn_unref(connection) here: nopoll_conn_close* already releases the connection ref.
     }
     if (context != nullptr) {
         nopoll_ctx_unref(context);
@@ -162,7 +141,6 @@ int main(int argc, char** argv)
     }
 
     ClientState state;
-    nopoll_ctx_set_on_ready(context, OnReady, &state);
     nopoll_ctx_set_on_msg(context, OnMessage, &state);
 
     const bool is_ipv6 = host.find(':') != std::string::npos;
@@ -170,12 +148,13 @@ int main(int argc, char** argv)
         ? ("http://[" + host + "]:" + port)
         : ("http://" + host + ":" + port);
 
+    // Blocking connect completes TCP + WebSocket Upgrade handshake synchronously in noPoll 0.4.6
     noPollConn* connection = is_ipv6
         ? nopoll_conn_new_opts6(context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(), nullptr, origin.c_str())
         : nopoll_conn_new_opts(context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(), nullptr, origin.c_str());
 
     if (connection == nullptr || !nopoll_conn_is_ok(connection)) {
-        std::cerr << "Failed to create WebSocket connection to " << host << ':' << port << path << '\n';
+        std::cerr << "Failed to connect to " << host << ':' << port << path << '\n';
         return CloseAndCleanup(context, connection, false, ERROR_CONNECTION);
     }
 
@@ -184,10 +163,37 @@ int main(int argc, char** argv)
         return CloseAndCleanup(context, connection, false, ERROR_SOCKET);
     }
 
+    nopoll_conn_set_on_close(connection, [](noPollCtx*, noPollConn*, noPollPtr data) {
+        auto* client = static_cast<ClientState*>(data);
+        client->connected = false;
+        std::cout << "Disconnected" << std::endl;
+        g_running = 0;
+    }, &state);
+
+    static const char sync_request[] = "{\"type\":\"SYNC_REQ\",\"version\":1}";
+    const int sent = nopoll_conn_send_text(connection, sync_request, sizeof(sync_request) - 1);
+    if (sent != static_cast<int>(sizeof(sync_request) - 1)) {
+        std::cerr << "Failed to send SYNC_REQ\n";
+        return CloseAndCleanup(context, connection, false, ERROR_CONNECTION);
+    }
+    state.connected = true;
+    std::cout << "Connected; sent SYNC_REQ" << std::endl;
+
     std::signal(SIGINT, HandleSignal);
     std::signal(SIGTERM, HandleSignal);
+
     while (g_running != 0 && nopoll_conn_is_ok(connection)) {
-        nopoll_loop_wait(context, 10);
+        struct pollfd pfd {};
+        pfd.fd = nopoll_conn_socket(connection);
+        pfd.events = POLLIN;
+        const int ready = ::poll(&pfd, 1, 50);
+        if (ready > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+            noPollMsg* msg = nullptr;
+            while ((msg = nopoll_conn_get_msg(connection)) != nullptr) {
+                OnMessage(context, connection, msg, &state);
+                nopoll_msg_unref(msg);
+            }
+        }
     }
 
     return CloseAndCleanup(context, connection, state.connected, ERROR_NONE);
