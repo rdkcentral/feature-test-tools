@@ -351,6 +351,33 @@ namespace {
         WPEFramework::Core::JSON::DecUInt64 epoch;
     };
 
+    struct PluginStatusJson : public WPEFramework::Core::JSON::Container {
+        PluginStatusJson() {
+            Add(_T("state"), &state);
+        }
+
+        WPEFramework::Core::JSON::String state;
+    };
+
+    bool IsLifecyclePluginActivated()
+    {
+        WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> controller(
+                "Controller.1", nullptr, false, std::string());
+        WPEFramework::Core::JSON::Container params;
+        WPEFramework::Core::JSON::ArrayType<PluginStatusJson> response;
+        const uint32_t rc = controller.Invoke<WPEFramework::Core::JSON::Container,
+                                            WPEFramework::Core::JSON::ArrayType<PluginStatusJson>>(
+                1000, "status@org.rdk.LifecycleManager", params, response);
+        if (rc != WPEFramework::Core::ERROR_NONE || response.Length() == 0) {
+            return false;
+        }
+        auto it = response.Elements();
+        if (it.Next()) {
+            return it.Current().state.Value() == "activated";
+        }
+        return false;
+    }
+
     class LifecycleWatcher {
         public:
             explicit LifecycleWatcher(SharedState& state)
@@ -935,23 +962,22 @@ int main(int argc, char** argv)
         }
     }
 
-    LifecycleWatcher lifecycle(shared);
-    bool lifecycle_ready = false;
-    while (g_running != 0) {
-        if (lifecycle.Start()) {
-            lifecycle_ready = true;
-            log_info("LifecycleManager subscription active");
-            break;
-        }
+    while (g_running != 0 && !IsLifecyclePluginActivated()) {
         log_info("Waiting for org.rdk.LifecycleManager.1 to activate...");
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        std::this_thread::sleep_for(std::chrono::seconds(1));
     }
 
-    if (!lifecycle_ready) {
-        return CleanupAndExit(ingress, apps, g_running == 0 ? ERROR_NONE : ERROR_LIFECYCLE);
+    if (g_running == 0) {
+        return CleanupAndExit(ingress, apps, ERROR_NONE);
     }
 
-    log_info("Entering main event loop");
+    LifecycleWatcher lifecycle(shared);
+    if (!lifecycle.Start()) {
+        log_error("Failed to start lifecycle watcher");
+        return CleanupAndExit(ingress, apps, ERROR_LIFECYCLE);
+    }
+    log_info("LifecycleManager subscription active, Entering main event loop");
+
     while (g_running != 0) {
         PollAndAcceptListeners(ingress.context, ingress.listeners, 10);
         if (g_running == 0) {
