@@ -479,7 +479,8 @@ struct ContainerIdentity {
     uid_t uid = 0;
 };
 
-std::optional ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
+std::optional<ContainerIdentity> ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
+{
 {
     std::error_code ec;
     const std::filesystem::path crun_root("/run/rdk/crun");
