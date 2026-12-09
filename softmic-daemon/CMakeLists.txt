@@ -48,6 +48,7 @@ pkg_check_modules(WPEFRAMEWORKCORE REQUIRED IMPORTED_TARGET WPEFrameworkCore)
 pkg_check_modules(WPEFRAMEWORKWEBSOCKET REQUIRED IMPORTED_TARGET WPEFrameworkWebSocket)
 
 option(SOFTMIC_BUILD_TEST_APP "Build the softmic WebSocket sample client" OFF)
+option(SOFTMIC_ENFORCE_EGRESS_PEERS "Enforce active container PID/UID check on app egress ports" OFF)
 
 add_executable(softmic-daemon src/main.cpp)
 
@@ -58,7 +59,12 @@ target_compile_options(softmic-daemon PRIVATE
     -Werror
     -Wno-error=unused-parameter
 )
-target_compile_definitions(softmic-daemon PRIVATE PROJECT_VERSION="${SOFTMIC_VERSION}")
+
+target_compile_definitions(softmic-daemon PRIVATE
+    PROJECT_VERSION="${SOFTMIC_VERSION}"
+    $<$<BOOL:${SOFTMIC_ENFORCE_EGRESS_PEERS}>:SOFTMIC_ENFORCE_EGRESS_PEERS=1>
+)
+
 target_link_libraries(softmic-daemon PRIVATE
     PkgConfig::LWS
     WPEFrameworkCOM

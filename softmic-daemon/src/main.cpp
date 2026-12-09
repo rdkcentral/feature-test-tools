@@ -23,6 +23,14 @@
 
 #include <libwebsockets.h>
 
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sstream>
+#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -40,6 +48,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -252,6 +261,17 @@ struct PluginStatusJson : public WPEFramework::Core::JSON::Container {
     WPEFramework::Core::JSON::String state;
 };
 
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+struct CrunStatusJson : public WPEFramework::Core::JSON::Container {
+    CrunStatusJson() {
+        Add(_T("pid"), &pid);
+        Add(_T("bundle"), &bundle);
+    }
+    WPEFramework::Core::JSON::DecUInt32 pid;
+    WPEFramework::Core::JSON::String bundle;
+};
+#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
+
 struct LifecycleNotification : public WPEFramework::Core::JSON::Container {
     LifecycleNotification() {
         Add(_T("appId"), &app_id);
@@ -434,6 +454,90 @@ class LifecycleWatcher {
     WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> link_;
 };
 
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+struct ContainerIdentity {
+    pid_t pid = 0;
+    uid_t uid = 0;
+};
+
+std::optional ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
+{
+    std::error_code ec;
+    const std::filesystem::path crun_root("/run/rdk/crun");
+    if (!std::filesystem::exists(crun_root, ec)) {
+        return std::nullopt;
+    }
+
+    const std::string app_token = "_" + app_id + "_";
+    for (const auto& entry : std::filesystem::directory_iterator(crun_root, ec)) {
+        if (!entry.is_directory(ec)) {
+            continue;
+        }
+        const std::string dir_name = entry.path().filename().string();
+        if (dir_name.find(app_token) == std::string::npos) {
+            continue;
+        }
+
+        std::ifstream status_file(entry.path() / "status");
+        if (!status_file) {
+            continue;
+        }
+        const std::string serialized((std::istreambuf_iterator<char>(status_file)),
+                                     std::istreambuf_iterator<char>());
+        CrunStatusJson status;
+        if (!status.FromString(serialized) || !status.pid.IsSet() || status.pid.Value() <= 1) {
+            continue;
+        }
+        if (!instance_id.empty() && status.bundle.IsSet() &&
+            status.bundle.Value().find(instance_id) == std::string::npos) {
+            continue;
+        }
+
+        const pid_t pid = static_cast<pid_t>(status.pid.Value());
+        struct stat st {};
+        const std::string proc_dir = "/proc/" + std::to_string(pid);
+        if (::stat(proc_dir.c_str(), &st) == 0) {
+            return ContainerIdentity{pid, st.st_uid};
+        }
+    }
+    return std::nullopt;
+}
+
+bool VerifyContainerPeer(int fd, const ContainerIdentity& expected)
+{
+    sockaddr_storage local_addr {};
+    socklen_t local_len = sizeof(local_addr);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local_addr), &local_len) != 0) {
+        return false;
+    }
+
+    if (local_addr.ss_family != AF_INET) {
+        return false;
+    }
+
+    const auto* local_in = reinterpret_cast<const sockaddr_in*>(&local_addr);
+
+    char expected_rem[32];
+    std::snprintf(expected_rem, sizeof(expected_rem), "%08X:%04X",
+                  local_in->sin_addr.s_addr, ntohs(local_in->sin_port));
+
+    std::ifstream proc_tcp("/proc/" + std::to_string(expected.pid) + "/net/tcp");
+    std::string line;
+    std::getline(proc_tcp, line); // skip header
+    while (std::getline(proc_tcp, line)) {
+        std::istringstream iss(line);
+        std::string sl, local_col, rem_col, st, tx_rx, tr_tm, retrnsmt;
+        uid_t uid = 0;
+        if (iss >> sl >> local_col >> rem_col >> st >> tx_rx >> tr_tm >> retrnsmt >> uid) {
+            if (st == "01" && rem_col == expected_rem && uid == expected.uid) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
+
 std::optional<DaemonConfig> LoadConfig(const std::string& path)
 {
     std::ifstream input(path);
@@ -571,11 +675,34 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
 
     switch (reason) {
         case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION: {
-            std::lock_guard<std::mutex> lock(app->mutex);
-            if (app->client != nullptr) {
-                log_debug("Rejecting duplicate app connection for " << app->config.app_id);
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+            std::string active_app;
+            std::string active_instance;
+            {
+                std::lock_guard<std::mutex> state_lock(app->shared->mutex);
+                active_app = app->shared->active_app_id;
+                active_instance = app->shared->active_instance_id;
+            }
+            if (active_app != app->config.app_id) {
+                log_debug("Rejecting connection for inactive app " << app->config.app_id);
                 return -1;
             }
+#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
+            {
+                std::lock_guard<std::mutex> lock(app->mutex);
+                if (app->client != nullptr) {
+                    log_debug("Rejecting duplicate app connection for " << app->config.app_id);
+                    return -1;
+                }
+            }
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+            const int fd = lws_get_socket_fd(wsi);
+            const auto identity = ResolveContainerIdentity(app->config.app_id, active_instance);
+            if (!identity || !VerifyContainerPeer(fd, *identity)) {
+                log_error("Rejected unauthenticated peer on egress port for " << app->config.app_id);
+                return -1;
+            }
+#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
             break;
         }
         case LWS_CALLBACK_ESTABLISHED: {
