@@ -23,9 +23,14 @@
 
 #include <csignal>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+
+#ifndef PROJECT_VERSION
+#define PROJECT_VERSION "0.0.1"
+#endif
 
 namespace {
 
@@ -37,7 +42,8 @@ struct ClientState {
     uint64_t audio_bytes = 0;
 };
 
-void HandleSignal(int) {
+void HandleSignal(int)
+{
     g_running = 0;
 }
 
@@ -83,7 +89,7 @@ void OnMessage(noPollCtx*, noPollConn*, noPollMsg* message, noPollPtr user_data)
         ++state->audio_frames;
         state->audio_bytes += static_cast<uint64_t>(payload_size);
         std::cout << "Audio frame " << state->audio_frames << ": " << payload_size
-                    << " bytes (" << state->audio_bytes << " total)" << std::endl;
+                  << " bytes (" << state->audio_bytes << " total)" << std::endl;
     }
 }
 
@@ -98,6 +104,24 @@ bool ParsePort(const char* value, std::string* port)
     return true;
 }
 
+int CloseAndCleanup(noPollCtx* context, noPollConn* connection, bool send_close_frame, int exit_code)
+{
+    if (connection != nullptr) {
+        if (send_close_frame && nopoll_conn_is_ok(connection)) {
+            static const char close_reason[] = "test client stopped";
+            nopoll_conn_close_ext(connection, 1000, close_reason, sizeof(close_reason) - 1);
+        } else {
+            nopoll_conn_close(connection);
+        }
+        nopoll_conn_unref(connection);
+    }
+    if (context != nullptr) {
+        nopoll_ctx_unref(context);
+    }
+    nopoll_cleanup_library();
+    return exit_code;
+}
+
 }    // namespace
 
 typedef enum ErrorCode_t {
@@ -110,6 +134,9 @@ typedef enum ErrorCode_t {
 
 int main(int argc, char** argv)
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+
     std::cout << "softmic-test-app v" << PROJECT_VERSION << std::endl;
     if (argc < 3 || argc > 4) {
         std::cerr << "Usage: softmic-test-app <host> <port> [path]\n";
@@ -131,37 +158,37 @@ int main(int argc, char** argv)
     noPollCtx* context = nopoll_ctx_new();
     if (context == nullptr) {
         std::cerr << "Failed to create WebSocket context\n";
-        return ERROR_CONTEXT;
+        return CloseAndCleanup(nullptr, nullptr, false, ERROR_CONTEXT);
     }
 
     ClientState state;
     nopoll_ctx_set_on_ready(context, OnReady, &state);
     nopoll_ctx_set_on_msg(context, OnMessage, &state);
-    const std::string origin = "http://" + host + ":" + port;
-    noPollConn* connection = nopoll_conn_new_opts(
-            context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(),
-            nullptr, origin.c_str());
+
+    const bool is_ipv6 = host.find(':') != std::string::npos;
+    const std::string origin = is_ipv6
+        ? ("http://[" + host + "]:" + port)
+        : ("http://" + host + ":" + port);
+
+    noPollConn* connection = is_ipv6
+        ? nopoll_conn_new_opts6(context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(), nullptr, origin.c_str())
+        : nopoll_conn_new_opts(context, nullptr, host.c_str(), port.c_str(), nullptr, path.c_str(), nullptr, origin.c_str());
+
     if (connection == nullptr || !nopoll_conn_is_ok(connection)) {
         std::cerr << "Failed to create WebSocket connection to " << host << ':' << port << path << '\n';
-        nopoll_ctx_unref(context);
-        return ERROR_CONNECTION;
+        return CloseAndCleanup(context, connection, false, ERROR_CONNECTION);
     }
+
     if (!nopoll_conn_set_sock_block(nopoll_conn_socket(connection), nopoll_false)) {
         std::cerr << "Failed to configure nonblocking WebSocket socket\n";
-        nopoll_ctx_unref(context);
-        return ERROR_SOCKET;
+        return CloseAndCleanup(context, connection, false, ERROR_SOCKET);
     }
 
     std::signal(SIGINT, HandleSignal);
     std::signal(SIGTERM, HandleSignal);
-    while (g_running != 0) {
-        nopoll_loop_wait(context, 100000);
+    while (g_running != 0 && nopoll_conn_is_ok(connection)) {
+        nopoll_loop_wait(context, 10);
     }
 
-    if (state.connected) {
-        static const char close_reason[] = "test client stopped";
-        nopoll_conn_close_ext(connection, 1000, close_reason, sizeof(close_reason) - 1);
-    }
-    nopoll_ctx_unref(context);
-    return ERROR_NONE;
+    return CloseAndCleanup(context, connection, state.connected, ERROR_NONE);
 }

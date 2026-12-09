@@ -6,7 +6,7 @@
   },
   "apps": [
     {
-      "appId": "replace-with-lifecycle-app-id",
+      "appId": "com.rdkcentral.refui",
       "outwardAddress": "::1",
       "outwardAddressV4": "127.0.0.1",
       "outwardPort": 9881
