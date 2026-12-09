@@ -69,6 +69,7 @@ bool DebugLoggingEnabled()
 constexpr size_t kMaxQueuedAudioBytes = 256 * 1024;
 constexpr uint32_t kLifecycleSubscribeTimeoutMs = 5000;
 constexpr char kLifecycleCallsign[] = "org.rdk.LifecycleManager.1";
+constexpr char kAppManagerCallsign[] = "org.rdk.AppManager.1";
 volatile std::sig_atomic_t g_running = 1;
 
 struct AppConfig {
@@ -215,7 +216,7 @@ void SetLifecycleState(SharedState& state, const std::string& app_id, const std:
     bool changed = false;
     {
         std::lock_guard<std::mutex> lock(state.mutex);
-        if (new_state == "ACTIVE") {
+        if (new_state == "ACTIVE" || new_state == "APP_STATE_ACTIVE") {
             const std::string next_app_id = IsConfiguredApp(state, app_id) ? app_id : "";
             const std::string next_instance_id = next_app_id.empty() ? "" : instance_id;
             changed = (state.active_app_id != next_app_id) ||
@@ -237,6 +238,7 @@ void SetLifecycleState(SharedState& state, const std::string& app_id, const std:
         MarkSyncPending(state);
     }
 }
+
 struct PluginStatusJson : public WPEFramework::Core::JSON::Container {
     PluginStatusJson() { Add(_T("state"), &state); }
     PluginStatusJson(const PluginStatusJson& other)
@@ -284,11 +286,6 @@ struct LoadedAppJson : public WPEFramework::Core::JSON::Container {
         Add(_T("appInstanceId"), &app_instance_id);
         Add(_T("lifecycleState"), &lifecycle_state);
     }
-};
-
-struct LoadedAppsResponseJson : public WPEFramework::Core::JSON::Container {
-    LoadedAppsResponseJson() { Add(_T("loadedApps"), &loaded_apps); }
-    WPEFramework::Core::JSON::ArrayType<LoadedAppJson> loaded_apps;
 };
 
 struct InwardConfigJson : public WPEFramework::Core::JSON::Container {
@@ -366,15 +363,16 @@ struct SyncMessageJson : public WPEFramework::Core::JSON::Container {
     WPEFramework::Core::JSON::DecUInt64 epoch;
 };
 
-bool IsLifecyclePluginActivated()
+bool IsPluginActivated(std::string_view callsign)
 {
     WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> controller(
             "Controller.1", nullptr, false, std::string());
     WPEFramework::Core::JSON::Container params;
     WPEFramework::Core::JSON::ArrayType<PluginStatusJson> response;
+    const std::string method = "status@" + std::string(callsign);
     const uint32_t rc = controller.Invoke<WPEFramework::Core::JSON::Container,
                                           WPEFramework::Core::JSON::ArrayType<PluginStatusJson>>(
-            1000, "status@org.rdk.LifecycleManager", params, response);
+            1000, method, params, response);
     if (rc != WPEFramework::Core::ERROR_NONE || response.Length() == 0) {
         return false;
     }
@@ -402,19 +400,24 @@ class LifecycleWatcher {
 
  private:
     void SeedActiveAppSnapshot() {
+        WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> app_manager(
+                kAppManagerCallsign, nullptr, false, std::string());
         WPEFramework::Core::JSON::Container params;
-        LoadedAppsResponseJson response;
-        const uint32_t rc = link_.Invoke<WPEFramework::Core::JSON::Container, LoadedAppsResponseJson>(
+        WPEFramework::Core::JSON::ArrayType<LoadedAppJson> response;
+        const uint32_t rc = app_manager.Invoke<WPEFramework::Core::JSON::Container,
+                                               WPEFramework::Core::JSON::ArrayType<LoadedAppJson>>(
                 kLifecycleSubscribeTimeoutMs, "getLoadedApps", params, response);
         if (rc != WPEFramework::Core::ERROR_NONE) {
+            log_debug("AppManager.getLoadedApps snapshot failed: " << rc);
             return;
         }
-        auto it = response.loaded_apps.Elements();
+        auto it = response.Elements();
         while (it.Next()) {
             const LoadedAppJson& item = it.Current();
-            if (item.lifecycle_state.Value() == "ACTIVE" && !item.app_id.Value().empty()) {
+            const std::string& state = item.lifecycle_state.Value();
+            if ((state == "APP_STATE_ACTIVE" || state == "ACTIVE") && !item.app_id.Value().empty()) {
                 log_info("Seeded active app from snapshot: " << item.app_id.Value());
-                SetLifecycleState(state_, item.app_id.Value(), item.app_instance_id.Value(), "ACTIVE");
+                SetLifecycleState(state_, item.app_id.Value(), item.app_instance_id.Value(), state);
                 break;
             }
         }
@@ -496,7 +499,7 @@ std::optional<DaemonConfig> LoadConfig(const std::string& path)
     return config;
 }
 
-int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void* in, size_t len)
+int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void* in, size_t len)
 {
     const auto* proto = lws_get_protocol(wsi);
     auto* ingress = proto != nullptr ? static_cast<IngressEndpoint*>(proto->user) : nullptr;
@@ -813,8 +816,10 @@ int main(int argc, char** argv)
                  << apps[i]->config.outward_address_v4 << ':' << apps[i]->config.outward_port << " (plain WS)");
     }
 
-    while (g_running != 0 && !IsLifecyclePluginActivated()) {
-        log_info("Waiting for org.rdk.LifecycleManager.1 to activate...");
+    while (g_running != 0 &&
+           (!IsPluginActivated("org.rdk.LifecycleManager") ||
+            !IsPluginActivated("org.rdk.AppManager"))) {
+        log_info("Waiting for LifecycleManager and AppManager to activate...");
         std::this_thread::sleep_for(std::chrono::seconds(1));
     }
     if (g_running == 0) {
