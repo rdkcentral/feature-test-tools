@@ -127,6 +127,9 @@ struct AppEndpoint {
 
     std::mutex mutex;
     lws* client = nullptr;
+    std::string pending_instance_id;
+    std::string client_instance_id;
+    bool close_client = false;
     std::deque<AudioFrame> queue;
     size_t queued_bytes = 0;
     bool sync_pending = true;
@@ -163,13 +166,23 @@ bool IsConfiguredApp(const SharedState& state, std::string_view app_id)
 
 void MarkSyncPending(SharedState& state)
 {
+    std::lock_guard<std::mutex> state_lock(state.mutex);
     for (AppEndpoint* app : state.apps) {
         std::lock_guard<std::mutex> lock(app->mutex);
         app->sync_pending = true;
         app->queue.clear();
         app->queued_bytes = 0;
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+        if (app->client != nullptr &&
+            (state.active_app_id != app->config.app_id ||
+             app->client_instance_id != state.active_instance_id)) {
+            app->close_client = true;
+        }
+#endif
     }
-    WakeEventLoop(state);
+    if (state.lws_ctx != nullptr) {
+        lws_cancel_service(state.lws_ctx);
+    }
 }
 
 void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
@@ -185,9 +198,15 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
                 continue;
             }
             std::lock_guard<std::mutex> lock(app->mutex);
-            if (app->client == nullptr) {
+            if (app->client == nullptr || app->close_client) {
                 continue;
             }
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+            if (state.active_instance_id.empty() ||
+                app->client_instance_id != state.active_instance_id) {
+                continue;
+            }
+#endif
             while (!app->queue.empty() && app->queued_bytes + size > kMaxQueuedAudioBytes) {
                 app->queued_bytes -= app->queue.front().bytes.size();
                 app->queue.pop_front();
@@ -683,11 +702,11 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 active_app = app->shared->active_app_id;
                 active_instance = app->shared->active_instance_id;
             }
-            if (active_app != app->config.app_id) {
+            if (active_app != app->config.app_id || active_instance.empty()) {
                 log_debug("Rejecting connection for inactive app " << app->config.app_id);
                 return -1;
             }
-#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
+#endif
             {
                 std::lock_guard<std::mutex> lock(app->mutex);
                 if (app->client != nullptr) {
@@ -702,16 +721,32 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 log_error("Rejected unauthenticated peer on egress port for " << app->config.app_id);
                 return -1;
             }
-#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
+            {
+                std::lock_guard<std::mutex> lock(app->mutex);
+                app->pending_instance_id = active_instance;
+            }
+#endif
             break;
         }
         case LWS_CALLBACK_ESTABLISHED: {
             {
+                std::lock_guard<std::mutex> state_lock(app->shared->mutex);
                 std::lock_guard<std::mutex> lock(app->mutex);
                 if (app->client != nullptr && app->client != wsi) {
                     return -1;
                 }
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+                if (app->shared->active_app_id != app->config.app_id ||
+                    app->pending_instance_id.empty() ||
+                    app->pending_instance_id != app->shared->active_instance_id) {
+                    app->pending_instance_id.clear();
+                    return -1;
+                }
+                app->client_instance_id = std::move(app->pending_instance_id);
+                app->pending_instance_id.clear();
+#endif
                 app->client = wsi;
+                app->close_client = false;
                 app->sync_pending = true;
                 app->queue.clear();
                 app->queued_bytes = 0;
@@ -740,7 +775,23 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 return 0;
             }
 
+            if (app->close_client) {
+                log_info("Closing stale app instance connection for " << app->config.app_id);
+                return -1;
+            }
+
+#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+            const bool instance_matches = (!app->shared->active_instance_id.empty()) &&
+                                          (app->client_instance_id == app->shared->active_instance_id);
+            const bool is_active = (app->shared->active_app_id == app->config.app_id) && instance_matches;
+            if (!is_active) {
+                log_info("Evicting non-active app instance " << app->client_instance_id
+                         << " for " << app->config.app_id);
+                return -1;
+            }
+#else
             const bool is_active = (app->shared->active_app_id == app->config.app_id);
+#endif
             const bool can_stream = is_active && app->shared->upstream_connected;
 
             if (app->sync_pending) {
@@ -795,6 +846,9 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
             std::lock_guard<std::mutex> lock(app->mutex);
             if (app->client == wsi) {
                 app->client = nullptr;
+                app->client_instance_id.clear();
+                app->pending_instance_id.clear();
+                app->close_client = false;
                 app->queue.clear();
                 app->queued_bytes = 0;
                 log_info("App client disconnected for " << app->config.app_id);
@@ -965,7 +1019,8 @@ int main(int argc, char** argv)
     while (g_running != 0) {
         for (auto& app : apps) {
             std::lock_guard<std::mutex> lock(app->mutex);
-            if (app->client != nullptr && (app->sync_pending || !app->queue.empty())) {
+            if (app->client != nullptr &&
+                (app->close_client || app->sync_pending || !app->queue.empty())) {
                 lws_callback_on_writable(app->client);
             }
         }
