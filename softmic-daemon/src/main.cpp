@@ -356,6 +356,17 @@ namespace {
             Add(_T("state"), &state);
         }
 
+        PluginStatusJson(const PluginStatusJson& other)
+            : WPEFramework::Core::JSON::Container(),
+            state(other.state) {
+            Add(_T("state"), &state);
+        }
+
+        PluginStatusJson& operator=(const PluginStatusJson& other) {
+            state = other.state;
+            return *this;
+        }
+
         WPEFramework::Core::JSON::String state;
     };
 
