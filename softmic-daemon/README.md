@@ -5,33 +5,106 @@ application container over plain WebSockets. It is intended to unblock
 application testing and community-stack certification work. It is not a
 production voice transport.
 
-## HLA
+## Architecture
 
-The following diagram describes the runtime data and control paths:
+The following diagram describes the component based architecture:
 
 ```mermaid
+---
+config:
+  layout: elk
+  elk:
+    mergeEdges: true
+    nodePlacementStrategy: LINEAR_SEGMENTS
+---
 flowchart LR
-    CM[controlMgr / xr-voice-sdk] -->|WSS binary audio frames| I[Ingress WSS endpoint]
-    I -->|AOWS frame payload| D[softmic-daemon]
-    LM[LifecycleManager] -->|Lifecycle subscription| D
-    AM[AppManager] -->|getLoadedApps startup snapshot| D
-    D -->|Plain WS JSON control| L[Larboard app client]
-    D -->|Plain WS binary audio| L
+    %% Nodes
+    AudioSrc["Audio Source (In)<br>[PTT]"]:::middleware
+    CtrlMgr["ControlMgr"]:::middleware
+    Router(("Voice Router")):::middleware
+    VoiceSDK["Voice SDK"]:::nlp
+    Softmic["softmic-daemon"]:::middleware
+    YouTube["YouTube"]:::app
+    VoiceCtrl["VoiceControl plugin"]:::middleware
+    HomeApp["HomeApp"]:::app
 
-    subgraph Device
-        CM
-        I
-        D
-        LM
-        AM
-    end
+    %% Audio Data Path (Solid)
+    AudioSrc --> CtrlMgr --> Router --> Softmic --> YouTube
 
-    subgraph App Container
-        L
-    end
+    %% Control & NLP Path (Dashed)
+    HomeApp -.-> VoiceCtrl -.-> Router -.-> VoiceSDK
+
+    %% Styling
+    classDef middleware fill:#dae8fc,stroke:#6c8ebf,color:#000,rx:6,ry:6
+    classDef app fill:#f8cecc,stroke:#b85450,color:#000,rx:6,ry:6
+    classDef nlp fill:#fff2cc,stroke:#d6b656,color:#000,rx:6,ry:6
+
 ```
 
 Runtime behavior:
+
+```mermaid
+%%{init: {
+  "theme": "base",
+  "themeVariables": {
+    "background": "#FFFFFF",
+    "mainBkg": "#FFFFFF",
+    "primaryColor": "#E0E7FF",
+    "primaryBorderColor": "#94A3B8",
+    "primaryTextColor": "#1E293B",
+    "lineColor": "#4A5568",
+    "secondaryColor": "#FFFFFF",
+    "tertiaryColor": "#FEF9C3",
+    "actorBkg": "#E2E8F0",
+    "actorBorder": "#94A3B8",
+    "noteBkgColor": "#FEF9C3",
+    "noteBorderColor": "#CA8A04"
+  }
+}}%%
+sequenceDiagram
+    actor User
+    participant ControlMgr as controlMgr
+    participant Softmic as softmic-daemon
+    participant HomeApp
+    participant VoicePlugin as VoiceControl Plugin
+    participant LifecycleMgr as LifecycleManager / AppManager
+    participant YouTube as YouTube (Container App)
+
+    rect rgb(255, 255, 255)
+        Note over Softmic,LifecycleMgr: Initialization & Listener Setup
+        Softmic->>LifecycleMgr: Listen to lifecycleStateChanges<br/>(onAppLifecycleStateChanged)
+        Softmic->>LifecycleMgr: Get AppState (getLoadedApps)
+        Note over Softmic: Ingress WSS listener at 127.0.0.1:9880<br/>Egress WS listener at 127.0.0.1:9881
+    end
+
+    rect rgb(255, 255, 255)
+        Note over HomeApp,YouTube: Voice Routing & App Launch
+        HomeApp->>VoicePlugin: Configure voice routing
+        VoicePlugin->>ControlMgr: Change voice routing to ingress endpoint<br/>(aowss://127.0.0.1:9880/)
+        HomeApp->>LifecycleMgr: Launch YouTube
+        LifecycleMgr->>YouTube: Launch App
+        LifecycleMgr->>Softmic: App state ACTIVE (appId, appInstanceId)
+    end
+
+    rect rgb(255, 255, 255)
+        Note over User,YouTube: Voice Session
+        Note over Softmic: Ensures receiver PID validity<br/>(/run/rdk/crun -> /proc/<pid>/net/tcp)
+
+        YouTube->>Softmic: WS client connect to egress 127.0.0.1:9881
+        activate Softmic
+
+        User->>YouTube: User holds MIC button
+        User->>ControlMgr: Audio Capture
+        ControlMgr->>Softmic: Push audio data to ingress port (WSS)
+        Softmic->>YouTube: Push data to egress port / Read audio stream (WS)
+
+        User->>YouTube: User releases MIC button<br/>(App stops audio stream reading)
+        deactivate Softmic
+
+        LifecycleMgr->>Softmic: App state NOT ACTIVE<br/>(Stops egress streaming & evicts stale instance)
+    end
+```
+
 
 - The ingress endpoint listens on `127.0.0.1:<inward.port>` with TLS.
 - Only one controlMgr WebSocket connection is accepted.
@@ -250,6 +323,32 @@ Without this option, the listener is unauthenticated beyond reachability and
 network binding. Bind private interfaces deliberately and do not expose app
 ports beyond the local container network.
 
+When `SOFTMIC_ENFORCE_EGRESS_PEERS` is enabled at build time, softmic-daemon verifies
+that incoming WebSocket connections on each application's egress port originate from
+the currently active container instance (`appInstanceId`) before accepting the connection
+or streaming audio.
+
+Because containerized applications communicate with the host over NAT/loopback (`127.0.0.1`)
+without Unix domain socket mounts—and all containers currently run under the shared `ralf` UID (`30000`)
+— peer verification isolates applications by their Linux network namespace (`netns`) rather than UID alone.
+
+### Step by step Enforcement
+1. Lifecycle & Snapshot Tracking:
+ - softmic-daemon seeds initial state via `org.rdk.AppManager.1.getLoadedApps` and tracks
+transitions via `org.rdk.LifecycleManager.1.onAppLifecycleStateChanged`.
+ - Both `active_app_id` and `active_instance_id` are recorded whenever an application enters `ACTIVE` / `APP_STATE_ACTIVE`.
+2. Container Identity Resolution (ResolveContainerIdentity):
+ - Scans `/run/rdk/crun/*_<appId>_*/status` for a container whose `bundle` path contains the active `appInstanceId`.
+ - Extracts the container's host init `pid` and reads its owner UID via `stat("/proc/<pid>")`.
+3. Network Namespace Socket Check (VerifyContainerPeer):
+ - Inspects `/proc/<pid>/net/tcp` for an `ESTABLISHED (st == 01)` socket whose remote address matches `127.0.0.1:<outward_port> (0100007F:<port_hex>)` and whose socket UID matches the container UID.
+ - Rejects any connection from inactive apps, other containers, or host processes.
+4. Instance Binding & Automatic Eviction:
+ - Once verified, the connection is bound to `client_instance_id`.
+ - Before queuing or writing any audio frame, softmic-daemon re-verifies `client_instance_id == active_instance_id`.
+ - If a new instance of the same `appId` becomes `ACTIVE` or the active app changes, MarkSyncPending flags `close_client = true` and disconnects the stale instance immediately.
+
+
 ## TLS Certificate Setup
 
 Generate a key and self-signed certificate outside the source tree:
@@ -323,6 +422,12 @@ Environment=SOFTMIC_DEBUG=1
 
 The systemd unit already sets `THUNDER_ACCESS=127.0.0.1:9998`. Override it in
 a systemd drop-in if the device uses a different Thunder address.
+
+### Using the test app
+
+| Mode | CMake Flag | Behavior |
+| -- | -- | -- |
+| Development / Host Testing | `-DSOFTMIC_BUILD_TEST_APP=ON -DSOFTMIC_ENFORCE_EGRESS_PEERS=OFF` | Allows local host tools (softmic-test-app) to connect to `127.0.0.1:<port>` without a crun container. |
 
 ## Larboard Environment
 
