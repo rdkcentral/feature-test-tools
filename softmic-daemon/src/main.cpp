@@ -631,7 +631,8 @@ std::optional<uint64_t> ReadNamespaceInode(pid_t pid, const char* ns_name)
     return static_cast<uint64_t>(st.st_ino);
 }
 
-auto ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
+auto ResolveContainerIdentity(const std::string& app_id,
+                              const std::string& instance_id)
 {
     using Result = decltype(std::make_optional(ContainerIdentity{}));
 
@@ -641,79 +642,86 @@ auto ResolveContainerIdentity(const std::string& app_id, const std::string& inst
 
     pid_t pid = 0;
 
-    // 1. Primary: RALF bundle directory (/tmp/ralf/<instance_id>/)
-    const std::filesystem::path ralf_dir = std::filesystem::path("/tmp/ralf") / instance_id;
-    const std::filesystem::path pid_path = ralf_dir / "container.pid";
-    const std::filesystem::path cfg_path = ralf_dir / "config.json";
-
-    std::ifstream pid_file(pid_path);
-    std::ifstream cfg_file(cfg_path);
-    if (pid_file.is_open() && cfg_file.is_open()) {
-        const std::string cfg_raw((std::istreambuf_iterator<char>(cfg_file)),
-                                  std::istreambuf_iterator<char>());
-        OciConfigJson oci_cfg;
-        if (!oci_cfg.FromString(cfg_raw) || oci_cfg.hostname.Value() != app_id) {
-            log_error("Container hostname mismatch for appId " << app_id << ": " << oci_cfg.hostname.Value());
-            return Result{};
-        }
-        long parsed_pid = 0;
-        if (pid_file >> parsed_pid && parsed_pid > 0) {
-            pid = static_cast<pid_t>(parsed_pid);
+    // 1. Check /tmp/ralf/<instance_id>/container.pid (works if PrivateTmp=no)
+    {
+        const std::filesystem::path ralf_dir = std::filesystem::path("/tmp/ralf") / instance_id;
+        std::ifstream pid_file(ralf_dir / "container.pid");
+        std::ifstream cfg_file(ralf_dir / "config.json");
+        if (pid_file.is_open() && cfg_file.is_open()) {
+            const std::string cfg_raw((std::istreambuf_iterator<char>(cfg_file)),
+                                      std::istreambuf_iterator<char>());
+            if (cfg_raw.find("\"hostname\": \"" + app_id + "\"") != std::string::npos ||
+                cfg_raw.find("\"hostname\":\"" + app_id + "\"") != std::string::npos) {
+                long parsed_pid = 0;
+                if (pid_file >> parsed_pid && parsed_pid > 0) {
+                    pid = static_cast<pid_t>(parsed_pid);
+                    log_debug("Resolved container PID from /tmp/ralf: " << pid);
+                }
+            } else {
+                log_error("Hostname in config.json does not match app_id: " << app_id);
+            }
+        } else {
+            log_error("Could not open /tmp/ralf/" << instance_id << "/container.pid or config.json");
         }
     }
 
-    // 2. Fallback: /run/rdk/crun/<prefix>_<app_id>_<instance_prefix>/status
+    // 2. Check /run/rdk/crun/<prefix>_<app_id>_<instance_prefix>/status
+    // /run/rdk/crun/com.rdk.dac.apps_com.rdkcentral.refui_5a7badd3-c729-48b1-b8d0-2a/status
+    // /run/rdk/crun/com.rdk.dac.apps_com.rdkcentral.nativeplayer_1eec293c-6b8e-4036-/status
+    // total it will always be 64 characters for the directory name pattern
     if (pid <= 0) {
-        static constexpr const char* kCrunRoots[] = {"/run/rdk/crun", "/run/crun"};
-        static constexpr const char* kStatusFiles[] = {"status", "state.json"};
-        const std::string needle = "_" + app_id + "_" + instance_id.substr(0, std::min<size_t>(instance_id.size(), 16));
+        const std::filesystem::path root_path = std::filesystem::path("/run/rdk/crun/");
+        const std::string prefix = "com.rdk.dac.apps_" + app_id + "_";
+        const size_t fill_length = prefix.size() < 64 ? (64 - prefix.size()) : 0;
+        const std::string needle = prefix + instance_id.substr(0, std::min(instance_id.size(), fill_length));
+        log_debug("Looking for container directory with needle: " << needle);
 
         std::error_code ec;
-        for (const char* root : kCrunRoots) {
-            const std::filesystem::path root_path(root);
-            if (!std::filesystem::exists(root_path, ec)) {
+        for (const auto& entry : std::filesystem::directory_iterator(root_path, ec)) {
+            if (ec || !entry.is_directory(ec)) {
                 continue;
             }
-            for (const auto& entry : std::filesystem::directory_iterator(root_path, ec)) {
-                if (ec || !entry.is_directory(ec)) {
-                    continue;
-                }
-                if (entry.path().filename().string().find(needle) == std::string::npos) {
-                    continue;
-                }
-                for (const char* fname : kStatusFiles) {
-                    const std::filesystem::path candidate = entry.path() / fname;
-                    std::ifstream sf(candidate);
-                    if (!sf.is_open()) {
-                        continue;
-                    }
-                    const std::string raw((std::istreambuf_iterator<char>(sf)),
-                                          std::istreambuf_iterator<char>());
-                    CrunStatusJson status;
-                    if (status.FromString(raw) && status.pid.Value() > 0 &&
-                        status.bundle.Value().find(instance_id) != std::string::npos) {
-                        pid = static_cast<pid_t>(status.pid.Value());
+            if (entry.path().filename().string().find(needle) == std::string::npos) {
+                continue;
+            }
+            std::ifstream sf(entry.path() / "status");
+            if (!sf.is_open()) {
+                continue;
+            }
+            log_debug("Reading status file: " << (entry.path() / "status"));
+            const std::string raw((std::istreambuf_iterator<char>(sf)),
+                                  std::istreambuf_iterator<char>());
+            if (raw.find(instance_id) == std::string::npos) {
+                continue;
+            }
+            const size_t pid_key = raw.find("\"pid\"");
+            if (pid_key != std::string::npos) {
+                log_debug("Found \"pid\" key in status file");
+                const size_t colon = raw.find(':', pid_key);
+                if (colon != std::string::npos) {
+                    const char* start = raw.c_str() + colon + 1;
+                    char* end = nullptr;
+                    const long parsed_pid = std::strtol(start, &end, 10);
+                    if (end != start && parsed_pid > 0) {
+                        pid = static_cast<pid_t>(parsed_pid);
+                        log_debug("Resolved container PID from /run/rdk/crun: " << pid);
                         break;
                     }
+                    log_debug("Failed to parse PID from status file");
                 }
-                if (pid > 0) {
-                    break;
-                }
-            }
-            if (pid > 0) {
-                break;
             }
         }
     }
 
     if (pid <= 0) {
-        log_debug("Container identity not found for app " << app_id << " instance " << instance_id);
+        log_error("Container identity not found for app " << app_id << " instance " << instance_id);
         return Result{};
     }
 
     const auto pid_ns = ReadNamespaceInode(pid, "pid");
     const auto net_ns = ReadNamespaceInode(pid, "net");
     if (!pid_ns || !net_ns) {
+        log_error("Failed to read namespaces for container pid " << pid);
         return Result{};
     }
 
