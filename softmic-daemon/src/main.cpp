@@ -18,10 +18,8 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
-
 #include <websocket/JSONRPCLink.h>
 #include <core/JSON.h>
-
 #include <libwebsockets.h>
 
 #include <arpa/inet.h>
@@ -32,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <cstdint>
@@ -75,8 +74,11 @@ bool DebugLoggingEnabled()
 
 constexpr size_t kMaxQueuedAudioBytes = 256 * 1024;
 constexpr uint32_t kLifecycleSubscribeTimeoutMs = 5000;
+constexpr int kSnapshotMaxRetries = 5;
+constexpr auto kSnapshotRetryDelay = std::chrono::milliseconds(200);
 constexpr char kLifecycleCallsign[] = "org.rdk.LifecycleManager.1";
 constexpr char kAppManagerCallsign[] = "org.rdk.AppManager.1";
+
 volatile std::sig_atomic_t g_running = 1;
 
 struct AppConfig {
@@ -87,10 +89,10 @@ struct AppConfig {
 };
 
 struct DaemonConfig {
-    bool enforce_egress_peers = true;
     uint16_t inward_port = 0;
     std::string certificate;
     std::string private_key;
+    bool enforce_egress_peers = true;
     std::vector<AppConfig> apps;
 };
 
@@ -103,10 +105,10 @@ struct AppEndpoint;
 struct SharedState {
     std::mutex mutex;
     lws_context* lws_ctx = nullptr;
-    bool enforce_egress_peers = true;
     std::string active_app_id;
     std::string active_instance_id;
     bool upstream_connected = false;
+    bool enforce_egress_peers = true;
     uint64_t epoch = 0;
     uint64_t lifecycle_events = 0;
     std::vector<AppEndpoint*> apps;
@@ -167,17 +169,18 @@ bool IsConfiguredApp(const SharedState& state, std::string_view app_id)
 
 void MarkSyncPending(SharedState& state)
 {
-    std::lock_guard<std::mutex> state_lock(state.mutex);
     for (AppEndpoint* app : state.apps) {
-        std::lock_guard<std::mutex> lock(app->mutex);
+        std::lock_guard<std::mutex> app_lock(app->mutex);
         app->sync_pending = true;
-        app->queue.clear();
-        app->queued_bytes = 0;
         if (state.enforce_egress_peers &&
             app->client != nullptr &&
             (state.active_app_id != app->config.app_id ||
              app->client_instance_id != state.active_instance_id)) {
             app->close_client = true;
+        }
+        if (state.active_app_id != app->config.app_id) {
+            app->queue.clear();
+            app->queued_bytes = 0;
         }
     }
     if (state.lws_ctx != nullptr) {
@@ -197,7 +200,7 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
             if (app->config.app_id != state.active_app_id) {
                 continue;
             }
-            std::lock_guard<std::mutex> lock(app->mutex);
+            std::lock_guard<std::mutex> app_lock(app->mutex);
             if (app->client == nullptr || app->close_client) {
                 continue;
             }
@@ -233,15 +236,15 @@ void SetUpstreamConnected(SharedState& state, bool connected)
         }
         state.upstream_connected = connected;
         ++state.epoch;
+        MarkSyncPending(state);
     }
-    MarkSyncPending(state);
     log_debug("Upstream connection state changed to " << (connected ? "connected" : "disconnected"));
 }
 
-bool ApplyLifecycleStateLocked(SharedState& state,
-                               const std::string& app_id,
-                               const std::string& instance_id,
-                               std::string_view new_state)
+bool ApplyLifecycleTransitionLocked(SharedState& state,
+                                    const std::string& app_id,
+                                    const std::string& instance_id,
+                                    std::string_view new_state)
 {
     bool changed = false;
     if (new_state == "ACTIVE" || new_state == "APP_STATE_ACTIVE") {
@@ -258,8 +261,8 @@ bool ApplyLifecycleStateLocked(SharedState& state,
         state.active_instance_id.clear();
     }
     if (changed) {
-        log_debug("Lifecycle state changed for app " << app_id << " to " << new_state);
         ++state.epoch;
+        MarkSyncPending(state);
     }
     return changed;
 }
@@ -364,12 +367,12 @@ struct AppConfigJson : public WPEFramework::Core::JSON::Container {
 
 struct DaemonConfigJson : public WPEFramework::Core::JSON::Container {
     DaemonConfigJson() {
-        Add(_T("enforceEgressPeers"), &enforce_egress_peers);
         Add(_T("inward"), &inward);
+        Add(_T("enforceEgressPeers"), &enforce_egress_peers);
         Add(_T("apps"), &apps);
     }
-    WPEFramework::Core::JSON::Boolean enforce_egress_peers;
     InwardConfigJson inward;
+    WPEFramework::Core::JSON::Boolean enforce_egress_peers;
     WPEFramework::Core::JSON::ArrayType<AppConfigJson> apps;
 };
 
@@ -430,30 +433,18 @@ class LifecycleWatcher {
             log_error("LifecycleManager subscription failed: " << result);
             return false;
         }
-
-        constexpr int kMaxSnapshotAttempts = 5;
-        for (int attempt = 1; attempt <= kMaxSnapshotAttempts && g_running != 0; ++attempt) {
-            const SnapshotResult snap = SeedActiveAppSnapshot();
-            if (snap == SnapshotResult::kApplied) {
+        for (int attempt = 0; attempt < kSnapshotMaxRetries && g_running != 0; ++attempt) {
+            if (SeedActiveAppSnapshot()) {
                 return true;
             }
-            if (snap == SnapshotResult::kFailed) {
-                log_error("AppManager.getLoadedApps snapshot failed on attempt " << attempt);
-                return false;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(kSnapshotRetryDelay);
         }
-        return g_running == 0;
+        log_error("Failed to seed active app snapshot after " << kSnapshotMaxRetries << " attempts");
+        return false;
     }
 
  private:
-    enum class SnapshotResult {
-        kApplied,
-        kRetry,
-        kFailed
-    };
-
-    SnapshotResult SeedActiveAppSnapshot() {
+    bool SeedActiveAppSnapshot() {
         uint64_t start_events = 0;
         {
             std::lock_guard<std::mutex> lock(state_.mutex);
@@ -469,7 +460,7 @@ class LifecycleWatcher {
                 kLifecycleSubscribeTimeoutMs, "getLoadedApps", params, response);
         if (rc != WPEFramework::Core::ERROR_NONE) {
             log_debug("AppManager.getLoadedApps snapshot failed: " << rc);
-            return SnapshotResult::kFailed;
+            return false;
         }
 
         std::string found_app_id;
@@ -487,260 +478,297 @@ class LifecycleWatcher {
             }
         }
 
-        bool changed = false;
         {
             std::lock_guard<std::mutex> lock(state_.mutex);
             if (state_.lifecycle_events != start_events) {
                 log_debug("Discarding stale getLoadedApps snapshot; live lifecycle event arrived in flight");
-                return SnapshotResult::kRetry;
+                return false;
             }
             if (!found_app_id.empty()) {
-                changed = ApplyLifecycleStateLocked(state_, found_app_id, found_instance_id, found_state);
+                ApplyLifecycleTransitionLocked(state_, found_app_id, found_instance_id, found_state);
             }
         }
 
         if (!found_app_id.empty()) {
             log_info("Seeded active app from snapshot: " << found_app_id);
         }
-        if (changed) {
-            MarkSyncPending(state_);
-        }
-        return SnapshotResult::kApplied;
+        return true;
     }
 
     void OnLifecycleChanged(const LifecycleNotification& notification) {
-        bool changed = false;
+        const std::string app_id = notification.app_id.Value();
+        const std::string instance_id = notification.app_instance_id.Value();
+        const std::string new_state = notification.new_state.Value();
         {
             std::lock_guard<std::mutex> lock(state_.mutex);
             ++state_.lifecycle_events;
-            changed = ApplyLifecycleStateLocked(state_,
-                                                notification.app_id.Value(),
-                                                notification.app_instance_id.Value(),
-                                                notification.new_state.Value());
+            ApplyLifecycleTransitionLocked(state_, app_id, instance_id, new_state);
         }
-        log_info("Lifecycle state changed for app " << notification.app_id.Value()
-                 << " to " << notification.new_state.Value());
-        if (changed) {
-            MarkSyncPending(state_);
-        }
+        log_info("Lifecycle state changed for app " << app_id << " to " << new_state);
     }
 
     SharedState& state_;
-    WPEFramework::JSONRPC::LinkTypeWPEFramework::Core::JSON::IElement link_;
+    WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> link_;
 };
+
+bool IsValidIdToken(std::string_view token)
+{
+    if (token.empty() || token == "." || token == "..") {
+        return false;
+    }
+    return std::all_of(token.begin(), token.end(), [](unsigned char ch) {
+        return std::isalnum(ch) || ch == '.' || ch == '_' || ch == '-';
+    });
+}
+
+bool IsValidIPv4(const std::string& addr)
+{
+    in_addr parsed {};
+    return inet_pton(AF_INET, addr.c_str(), &parsed) == 1;
+}
+
+bool IsValidIPv6(const std::string& addr)
+{
+    in6_addr parsed {};
+    return inet_pton(AF_INET6, addr.c_str(), &parsed) == 1;
+}
+
+auto LoadConfig(const std::string& path)
+{
+    using Result = decltype(std::make_optional(DaemonConfig{}));
+
+    std::ifstream file(path);
+    if (!file.is_open()) {
+        log_error("Failed to open config file: " << path);
+        return Result{};
+    }
+
+    const std::string content((std::istreambuf_iterator<char>(file)),
+                              std::istreambuf_iterator<char>());
+    DaemonConfigJson parsed;
+    WPEFramework::Core::OptionalType<WPEFramework::Core::JSON::Error> error;
+    if (!parsed.FromString(content, error)) {
+        log_error("Invalid JSON in " << path << ": "
+                  << (error.IsSet() ? error.Value().Message() : "parse failure"));
+        return Result{};
+    }
+
+    DaemonConfig config;
+    config.inward_port = parsed.inward.port.Value();
+    config.certificate = parsed.inward.certificate.Value();
+    config.private_key = parsed.inward.private_key.Value();
+    config.enforce_egress_peers = parsed.enforce_egress_peers.IsSet()
+                                      ? parsed.enforce_egress_peers.Value()
+                                      : true;
+
+    if (config.inward_port == 0 || config.certificate.empty() || config.private_key.empty()) {
+        log_error("Invalid inward configuration in " << path);
+        return Result{};
+    }
+
+    std::vector<uint16_t> used_ports = { config.inward_port };
+    auto it = parsed.apps.Elements();
+    while (it.Next()) {
+        const AppConfigJson& item = it.Current();
+        AppConfig app;
+        app.app_id = item.app_id.Value();
+        app.outward_address = item.outward_address.Value();
+        app.outward_address_v4 = item.outward_address_v4.Value();
+        app.outward_port = item.outward_port.Value();
+
+        if (!IsValidIdToken(app.app_id) || app.outward_port == 0 ||
+            app.outward_address_v4.empty() || !IsValidIPv4(app.outward_address_v4)) {
+            log_error("Invalid app configuration entry in config");
+            return Result{};
+        }
+        if (!app.outward_address.empty() && !IsValidIPv6(app.outward_address)) {
+            log_error("Invalid IPv6 outwardAddress in config");
+            return Result{};
+        }
+        const bool duplicate_id = std::any_of(config.apps.begin(), config.apps.end(),
+                                              [&app](const AppConfig& existing) {
+                                                  return existing.app_id == app.app_id;
+                                              });
+        if (duplicate_id) {
+            log_error("Duplicate appId in config");
+            return Result{};
+        }
+        if (std::find(used_ports.begin(), used_ports.end(), app.outward_port) != used_ports.end()) {
+            log_error("Duplicate port in config");
+            return Result{};
+        }
+
+        used_ports.push_back(app.outward_port);
+        config.apps.push_back(std::move(app));
+    }
+
+    if (config.apps.empty()) {
+        log_error("No apps configured in config");
+        return Result{};
+    }
+
+    return std::make_optional(std::move(config));
+}
 
 struct ContainerIdentity {
     pid_t pid = 0;
-    uid_t uid = 0;
+    uint64_t pid_ns_inode = 0;
+    uint64_t net_ns_inode = 0;
 };
 
-using ContainerIdentityOpt = std::optional<ContainerIdentity>;
-
-ContainerIdentityOpt ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
+std::optional<uint64_t> ReadNamespaceInode(pid_t pid, const char* ns_name)
 {
-    std::error_code ec;
-    const std::filesystem::path crun_root("/run/rdk/crun");
-    if (!std::filesystem::exists(crun_root, ec)) {
+    struct stat st {};
+    const std::string path = "/proc/" + std::to_string(pid) + "/ns/" + ns_name;
+    if (stat(path.c_str(), &st) != 0) {
         return std::nullopt;
     }
+    return static_cast<uint64_t>(st.st_ino);
+}
 
-    const std::string app_token = "_" + app_id + "_";
-    for (const auto& entry : std::filesystem::directory_iterator(crun_root, ec)) {
-        if (!entry.is_directory(ec)) {
-            continue;
-        }
-        const std::string dir_name = entry.path().filename().string();
-        if (dir_name.find(app_token) == std::string::npos) {
-            continue;
-        }
+auto ResolveContainerIdentity(const std::string& app_id,
+                              const std::string& instance_id)
+{
+    using Result = decltype(std::make_optional(ContainerIdentity{}));
 
-        std::ifstream status_file(entry.path() / "status");
-        if (!status_file) {
-            continue;
-        }
-        const std::string serialized((std::istreambuf_iterator<char>(status_file)),
-                                     std::istreambuf_iterator<char>());
-        CrunStatusJson status;
-        if (!status.FromString(serialized) || !status.pid.IsSet() || status.pid.Value() <= 1) {
-            continue;
-        }
-        if (!instance_id.empty() &&
-            (!status.bundle.IsSet() || status.bundle.Value().find(instance_id) == std::string::npos)) {
-            continue;
-        }
+    if (!IsValidIdToken(app_id) || !IsValidIdToken(instance_id)) {
+        return Result{};
+    }
 
-        const pid_t pid = static_cast<pid_t>(status.pid.Value());
-        struct stat st {};
-        const std::string proc_dir = "/proc/" + std::to_string(pid);
-        if (::stat(proc_dir.c_str(), &st) == 0) {
-            return ContainerIdentity{pid, st.st_uid};
+    const std::filesystem::path state_path =
+        std::filesystem::path("/run/crun") / instance_id / "state.json";
+    std::ifstream state_file(state_path);
+    if (!state_file.is_open()) {
+        log_debug("Container state file not found: " << state_path.string());
+        return Result{};
+    }
+
+    const std::string raw((std::istreambuf_iterator<char>(state_file)),
+                          std::istreambuf_iterator<char>());
+    CrunStatusJson status;
+    if (!status.FromString(raw) || status.pid.Value() == 0) {
+        log_debug("Failed to parse crun state for instance " << instance_id);
+        return Result{};
+    }
+
+    const std::string bundle = status.bundle.Value();
+    if (bundle.find(app_id) == std::string::npos) {
+        log_error("Container bundle mismatch for appId " << app_id << ": " << bundle);
+        return Result{};
+    }
+
+    const pid_t pid = static_cast<pid_t>(status.pid.Value());
+    const auto pid_ns = ReadNamespaceInode(pid, "pid");
+    const auto net_ns = ReadNamespaceInode(pid, "net");
+    if (!pid_ns || !net_ns) {
+        return Result{};
+    }
+
+    return std::make_optional(ContainerIdentity{pid, *pid_ns, *net_ns});
+}
+
+std::optional<pid_t> FindSocketOwnerPid(uint16_t local_port, uint16_t peer_port)
+{
+    static constexpr const char* kProcNetFiles[] = {"/proc/net/tcp", "/proc/net/tcp6"};
+    for (const char* path : kProcNetFiles) {
+        std::ifstream file(path);
+        if (!file.is_open()) {
+            continue;
+        }
+        std::string line;
+        std::getline(file, line);
+        while (std::getline(file, line)) {
+            std::istringstream iss(line);
+            std::string sl;
+            std::string local_addr;
+            std::string rem_addr;
+            std::string state;
+            std::string tx_rx;
+            std::string tr_tm;
+            std::string retrnsmt;
+            unsigned int uid = 0;
+            unsigned int timeout = 0;
+            uint64_t inode = 0;
+            if (!(iss >> sl >> local_addr >> rem_addr >> state >> tx_rx
+                      >> tr_tm >> retrnsmt >> uid >> timeout >> inode)) {
+                continue;
+            }
+            if (state != "01" || inode == 0) {
+                continue;
+            }
+            const size_t lcolon = local_addr.rfind(':');
+            const size_t rcolon = rem_addr.rfind(':');
+            if (lcolon == std::string::npos || rcolon == std::string::npos) {
+                continue;
+            }
+            const auto lport = static_cast<uint16_t>(std::stoul(local_addr.substr(lcolon + 1), nullptr, 16));
+            const auto rport = static_cast<uint16_t>(std::stoul(rem_addr.substr(rcolon + 1), nullptr, 16));
+            if (lport != peer_port || rport != local_port) {
+                continue;
+            }
+
+            const std::string target = "socket:[" + std::to_string(inode) + "]";
+            std::error_code ec;
+            for (const auto& entry : std::filesystem::directory_iterator("/proc", ec)) {
+                if (ec || !entry.is_directory(ec)) {
+                    continue;
+                }
+                const std::string name = entry.path().filename().string();
+                if (!std::all_of(name.begin(), name.end(), ::isdigit)) {
+                    continue;
+                }
+                const auto fd_dir = entry.path() / "fd";
+                for (const auto& fd_entry : std::filesystem::directory_iterator(fd_dir, ec)) {
+                    if (ec) {
+                        break;
+                    }
+                    const auto link = std::filesystem::read_symlink(fd_entry.path(), ec);
+                    if (!ec && link.string() == target) {
+                        return static_cast<pid_t>(std::stol(name));
+                    }
+                }
+            }
         }
     }
     return std::nullopt;
 }
 
-std::string FormatProcIpv4Endpoint(const sockaddr_in& addr)
-{
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "%08X:%04X", addr.sin_addr.s_addr, ntohs(addr.sin_port));
-    return buf;
-}
-
-std::string FormatProcIpv6Endpoint(const sockaddr_in6& addr)
-{
-    uint32_t words[4];
-    std::memcpy(words, addr.sin6_addr.s6_addr, sizeof(words));
-    char buf[64];
-    std::snprintf(buf, sizeof(buf), "%08X%08X%08X%08X:%04X",
-                  words[0], words[1], words[2], words[3], ntohs(addr.sin6_port));
-    return buf;
-}
-
-bool MatchProcNetTcp(const std::string& proc_path,
-                     const std::string& expected_local,
-                     const std::string& expected_rem,
-                     const std::string& expected_src_port_suffix,
-                     uid_t expected_uid)
-{
-    std::ifstream proc_tcp(proc_path);
-    if (!proc_tcp) {
-        return false;
-    }
-    std::string line;
-    std::getline(proc_tcp, line); // skip header
-    while (std::getline(proc_tcp, line)) {
-        std::istringstream iss(line);
-        std::string sl, local_col, rem_col, st, tx_rx, tr_tm, retrnsmt;
-        uid_t uid = 0;
-        if (iss >> sl >> local_col >> rem_col >> st >> tx_rx >> tr_tm >> retrnsmt >> uid) {
-            if (st != "01" || uid != expected_uid || rem_col != expected_rem) {
-                continue;
-            }
-            if (local_col == expected_local ||
-                (local_col.size() >= expected_src_port_suffix.size() &&
-                 local_col.compare(local_col.size() - expected_src_port_suffix.size(),
-                                   expected_src_port_suffix.size(), expected_src_port_suffix) == 0)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
 bool VerifyContainerPeer(int fd, const ContainerIdentity& expected)
 {
+    if (fd < 0) {
+        return false;
+    }
     sockaddr_storage local_addr {};
-    sockaddr_storage peer_addr {};
     socklen_t local_len = sizeof(local_addr);
+    sockaddr_storage peer_addr {};
     socklen_t peer_len = sizeof(peer_addr);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local_addr), &local_len) != 0 ||
-        ::getpeername(fd, reinterpret_cast<sockaddr*>(&peer_addr), &peer_len) != 0) {
+    if (getsockname(fd, reinterpret_cast<sockaddr*>(&local_addr), &local_len) != 0 ||
+        getpeername(fd, reinterpret_cast<sockaddr*>(&peer_addr), &peer_len) != 0) {
         return false;
     }
 
-    if (local_addr.ss_family != peer_addr.ss_family) {
+    uint16_t local_port = 0;
+    uint16_t peer_port = 0;
+    if (local_addr.ss_family == AF_INET && peer_addr.ss_family == AF_INET) {
+        local_port = ntohs(reinterpret_cast<const sockaddr_in*>(&local_addr)->sin_port);
+        peer_port = ntohs(reinterpret_cast<const sockaddr_in*>(&peer_addr)->sin_port);
+    } else if (local_addr.ss_family == AF_INET6 && peer_addr.ss_family == AF_INET6) {
+        local_port = ntohs(reinterpret_cast<const sockaddr_in6*>(&local_addr)->sin6_port);
+        peer_port = ntohs(reinterpret_cast<const sockaddr_in6*>(&peer_addr)->sin6_port);
+    } else {
         return false;
     }
 
-    const std::string pid_str = std::to_string(expected.pid);
-
-    if (local_addr.ss_family == AF_INET) {
-        const auto* local_in = reinterpret_cast<const sockaddr_in*>(&local_addr);
-        const auto* peer_in = reinterpret_cast<const sockaddr_in*>(&peer_addr);
-
-        char src_port[8];
-        std::snprintf(src_port, sizeof(src_port), ":%04X", ntohs(peer_in->sin_port));
-
-        return MatchProcNetTcp("/proc/" + pid_str + "/net/tcp",
-                               FormatProcIpv4Endpoint(*peer_in),
-                               FormatProcIpv4Endpoint(*local_in),
-                               src_port,
-                               expected.uid);
+    const auto peer_pid = FindSocketOwnerPid(local_port, peer_port);
+    if (!peer_pid) {
+        return false;
     }
 
-    if (local_addr.ss_family == AF_INET6) {
-        const auto* local_in6 = reinterpret_cast<const sockaddr_in6*>(&local_addr);
-        const auto* peer_in6 = reinterpret_cast<const sockaddr_in6*>(&peer_addr);
-
-        char src_port[8];
-        std::snprintf(src_port, sizeof(src_port), ":%04X", ntohs(peer_in6->sin6_port));
-
-        return MatchProcNetTcp("/proc/" + pid_str + "/net/tcp6",
-                               FormatProcIpv6Endpoint(*peer_in6),
-                               FormatProcIpv6Endpoint(*local_in6),
-                               src_port,
-                               expected.uid);
-    }
-
-    return false;
-}
-
-std::optional<DaemonConfig> LoadConfig(const std::string& path)
-{
-    std::ifstream input(path);
-    if (!input) {
-        log_error("Cannot open config " << path);
-        return std::nullopt;
-    }
-    const std::string serialized((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    DaemonConfigJson parsed;
-    if (!parsed.FromString(serialized) || !parsed.inward.port.IsSet() ||
-            !parsed.inward.certificate.IsSet() || !parsed.inward.private_key.IsSet() ||
-            !parsed.apps.IsSet() || parsed.apps.Length() == 0) {
-        log_error("Invalid daemon config: malformed JSON or missing required fields");
-        return std::nullopt;
-    }
-
-    DaemonConfig config;
-    config.enforce_egress_peers = parsed.enforce_egress_peers.IsSet()
-        ? parsed.enforce_egress_peers.Value()
-        : true;
-    config.inward_port = parsed.inward.port.Value();
-    config.certificate = parsed.inward.certificate.Value();
-    config.private_key = parsed.inward.private_key.Value();
-    if (config.inward_port == 0 || config.certificate.empty() || config.private_key.empty()) {
-        log_error("Invalid daemon config: inward port and TLS paths are required");
-        return std::nullopt;
-    }
-    if (!std::filesystem::exists(config.certificate) || !std::filesystem::exists(config.private_key)) {
-        log_error("Ingress TLS certificate or private key file does not exist");
-        return std::nullopt;
-    }
-
-    auto app_iterator = parsed.apps.Elements();
-    while (app_iterator.Next()) {
-        const AppConfigJson& item = app_iterator.Current();
-        if (!item.app_id.IsSet() || !item.outward_address_v4.IsSet() || !item.outward_port.IsSet() ||
-                item.app_id.Value().empty() || item.outward_address_v4.Value().empty() ||
-                item.outward_port.Value() == 0 || item.outward_port.Value() == config.inward_port) {
-            log_error("Invalid daemon config: each app needs appId, outwardAddressV4, and distinct port");
-            return std::nullopt;
-        }
-#ifdef LWS_WITH_IPV6
-        if (!item.outward_address.IsSet() || item.outward_address.Value().empty()) {
-            log_error("Invalid daemon config: outwardAddress is required when IPv6 is enabled");
-            return std::nullopt;
-        }
-#endif
-        const std::string app_id = item.app_id.Value();
-        const uint16_t outward_port = item.outward_port.Value();
-        const bool duplicate = std::any_of(
-                config.apps.begin(), config.apps.end(),
-                [&](const AppConfig& existing) {
-                    return existing.app_id == app_id || existing.outward_port == outward_port;
-                });
-        if (duplicate) {
-            log_error("Invalid daemon config: duplicate appId or outwardPort");
-            return std::nullopt;
-        }
-        config.apps.push_back(AppConfig{
-            app_id,
-            item.outward_address.IsSet() ? item.outward_address.Value() : std::string(),
-            item.outward_address_v4.Value(),
-            outward_port
-        });
-    }
-    return config;
+    const auto peer_pid_ns = ReadNamespaceInode(*peer_pid, "pid");
+    const auto peer_net_ns = ReadNamespaceInode(*peer_pid, "net");
+    return peer_pid_ns && peer_net_ns &&
+           *peer_pid_ns == expected.pid_ns_inode &&
+           *peer_net_ns == expected.net_ns_inode;
 }
 
 int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void* in, size_t len)
@@ -801,7 +829,7 @@ int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, 
         }
         default:
             break;
-        }
+    }
     return 0;
 }
 
