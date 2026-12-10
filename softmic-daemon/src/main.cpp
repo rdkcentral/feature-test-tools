@@ -18,17 +18,16 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+
 #include <websocket/JSONRPCLink.h>
 #include <core/JSON.h>
 
 #include <libwebsockets.h>
 
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
 
 #include <algorithm>
 #include <array>
@@ -88,6 +87,7 @@ struct AppConfig {
 };
 
 struct DaemonConfig {
+    bool enforce_egress_peers = true;
     uint16_t inward_port = 0;
     std::string certificate;
     std::string private_key;
@@ -103,6 +103,7 @@ struct AppEndpoint;
 struct SharedState {
     std::mutex mutex;
     lws_context* lws_ctx = nullptr;
+    bool enforce_egress_peers = true;
     std::string active_app_id;
     std::string active_instance_id;
     bool upstream_connected = false;
@@ -172,13 +173,12 @@ void MarkSyncPending(SharedState& state)
         app->sync_pending = true;
         app->queue.clear();
         app->queued_bytes = 0;
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
-        if (app->client != nullptr &&
+        if (state.enforce_egress_peers &&
+            app->client != nullptr &&
             (state.active_app_id != app->config.app_id ||
              app->client_instance_id != state.active_instance_id)) {
             app->close_client = true;
         }
-#endif
     }
     if (state.lws_ctx != nullptr) {
         lws_cancel_service(state.lws_ctx);
@@ -201,12 +201,11 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
             if (app->client == nullptr || app->close_client) {
                 continue;
             }
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
-            if (state.active_instance_id.empty() ||
-                app->client_instance_id != state.active_instance_id) {
+            if (state.enforce_egress_peers &&
+                (state.active_instance_id.empty() ||
+                 app->client_instance_id != state.active_instance_id)) {
                 continue;
             }
-#endif
             while (!app->queue.empty() && app->queued_bytes + size > kMaxQueuedAudioBytes) {
                 app->queued_bytes -= app->queue.front().bytes.size();
                 app->queue.pop_front();
@@ -239,32 +238,30 @@ void SetUpstreamConnected(SharedState& state, bool connected)
     log_debug("Upstream connection state changed to " << (connected ? "connected" : "disconnected"));
 }
 
-void SetLifecycleState(SharedState& state, const std::string& app_id, const std::string& instance_id, std::string_view new_state)
+bool ApplyLifecycleStateLocked(SharedState& state,
+                               const std::string& app_id,
+                               const std::string& instance_id,
+                               std::string_view new_state)
 {
     bool changed = false;
-    {
-        std::lock_guard<std::mutex> lock(state.mutex);
-        if (new_state == "ACTIVE" || new_state == "APP_STATE_ACTIVE") {
-            const std::string next_app_id = IsConfiguredApp(state, app_id) ? app_id : "";
-            const std::string next_instance_id = next_app_id.empty() ? "" : instance_id;
-            changed = (state.active_app_id != next_app_id) ||
-                      (state.active_instance_id != next_instance_id);
-            state.active_app_id = next_app_id;
-            state.active_instance_id = next_instance_id;
-        } else if (state.active_app_id == app_id &&
-                   (instance_id.empty() || state.active_instance_id == instance_id)) {
-            changed = true;
-            state.active_app_id.clear();
-            state.active_instance_id.clear();
-        }
-        if (changed) {
-            log_debug("Lifecycle state changed for app " << app_id << " to " << new_state);
-            ++state.epoch;
-        }
+    if (new_state == "ACTIVE" || new_state == "APP_STATE_ACTIVE") {
+        const std::string next_app_id = IsConfiguredApp(state, app_id) ? app_id : "";
+        const std::string next_instance_id = next_app_id.empty() ? "" : instance_id;
+        changed = (state.active_app_id != next_app_id) ||
+                  (state.active_instance_id != next_instance_id);
+        state.active_app_id = next_app_id;
+        state.active_instance_id = next_instance_id;
+    } else if (state.active_app_id == app_id &&
+               (instance_id.empty() || state.active_instance_id == instance_id)) {
+        changed = true;
+        state.active_app_id.clear();
+        state.active_instance_id.clear();
     }
     if (changed) {
-        MarkSyncPending(state);
+        log_debug("Lifecycle state changed for app " << app_id << " to " << new_state);
+        ++state.epoch;
     }
+    return changed;
 }
 
 struct PluginStatusJson : public WPEFramework::Core::JSON::Container {
@@ -280,7 +277,6 @@ struct PluginStatusJson : public WPEFramework::Core::JSON::Container {
     WPEFramework::Core::JSON::String state;
 };
 
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
 struct CrunStatusJson : public WPEFramework::Core::JSON::Container {
     CrunStatusJson() {
         Add(_T("pid"), &pid);
@@ -289,7 +285,6 @@ struct CrunStatusJson : public WPEFramework::Core::JSON::Container {
     WPEFramework::Core::JSON::DecUInt32 pid;
     WPEFramework::Core::JSON::String bundle;
 };
-#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
 
 struct LifecycleNotification : public WPEFramework::Core::JSON::Container {
     LifecycleNotification() {
@@ -369,9 +364,11 @@ struct AppConfigJson : public WPEFramework::Core::JSON::Container {
 
 struct DaemonConfigJson : public WPEFramework::Core::JSON::Container {
     DaemonConfigJson() {
+        Add(_T("enforceEgressPeers"), &enforce_egress_peers);
         Add(_T("inward"), &inward);
         Add(_T("apps"), &apps);
     }
+    WPEFramework::Core::JSON::Boolean enforce_egress_peers;
     InwardConfigJson inward;
     WPEFramework::Core::JSON::ArrayType<AppConfigJson> apps;
 };
@@ -433,12 +430,30 @@ class LifecycleWatcher {
             log_error("LifecycleManager subscription failed: " << result);
             return false;
         }
-        SeedActiveAppSnapshot();
-        return true;
+
+        constexpr int kMaxSnapshotAttempts = 5;
+        for (int attempt = 1; attempt <= kMaxSnapshotAttempts && g_running != 0; ++attempt) {
+            const SnapshotResult snap = SeedActiveAppSnapshot();
+            if (snap == SnapshotResult::kApplied) {
+                return true;
+            }
+            if (snap == SnapshotResult::kFailed) {
+                log_error("AppManager.getLoadedApps snapshot failed on attempt " << attempt);
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return g_running == 0;
     }
 
  private:
-    void SeedActiveAppSnapshot() {
+    enum class SnapshotResult {
+        kApplied,
+        kRetry,
+        kFailed
+    };
+
+    SnapshotResult SeedActiveAppSnapshot() {
         uint64_t start_events = 0;
         {
             std::lock_guard<std::mutex> lock(state_.mutex);
@@ -454,7 +469,7 @@ class LifecycleWatcher {
                 kLifecycleSubscribeTimeoutMs, "getLoadedApps", params, response);
         if (rc != WPEFramework::Core::ERROR_NONE) {
             log_debug("AppManager.getLoadedApps snapshot failed: " << rc);
-            return;
+            return SnapshotResult::kFailed;
         }
 
         std::string found_app_id;
@@ -472,46 +487,56 @@ class LifecycleWatcher {
             }
         }
 
-        bool stale = false;
+        bool changed = false;
         {
             std::lock_guard<std::mutex> lock(state_.mutex);
             if (state_.lifecycle_events != start_events) {
-                stale = true;
+                log_debug("Discarding stale getLoadedApps snapshot; live lifecycle event arrived in flight");
+                return SnapshotResult::kRetry;
             }
-        }
-        if (stale) {
-            log_debug("Discarding stale getLoadedApps snapshot; live lifecycle event arrived in flight");
-            return;
+            if (!found_app_id.empty()) {
+                changed = ApplyLifecycleStateLocked(state_, found_app_id, found_instance_id, found_state);
+            }
         }
 
         if (!found_app_id.empty()) {
             log_info("Seeded active app from snapshot: " << found_app_id);
-            SetLifecycleState(state_, found_app_id, found_instance_id, found_state);
         }
+        if (changed) {
+            MarkSyncPending(state_);
+        }
+        return SnapshotResult::kApplied;
     }
 
     void OnLifecycleChanged(const LifecycleNotification& notification) {
+        bool changed = false;
         {
             std::lock_guard<std::mutex> lock(state_.mutex);
             ++state_.lifecycle_events;
+            changed = ApplyLifecycleStateLocked(state_,
+                                                notification.app_id.Value(),
+                                                notification.app_instance_id.Value(),
+                                                notification.new_state.Value());
         }
         log_info("Lifecycle state changed for app " << notification.app_id.Value()
                  << " to " << notification.new_state.Value());
-        SetLifecycleState(state_, notification.app_id.Value(),
-                          notification.app_instance_id.Value(), notification.new_state.Value());
+        if (changed) {
+            MarkSyncPending(state_);
+        }
     }
 
     SharedState& state_;
-    WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> link_;
+    WPEFramework::JSONRPC::LinkTypeWPEFramework::Core::JSON::IElement link_;
 };
 
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
 struct ContainerIdentity {
     pid_t pid = 0;
     uid_t uid = 0;
 };
 
-std::optional<ContainerIdentity> ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
+using ContainerIdentityOpt = std::optional<ContainerIdentity>;
+
+ContainerIdentityOpt ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
 {
     std::error_code ec;
     const std::filesystem::path crun_root("/run/rdk/crun");
@@ -539,8 +564,8 @@ std::optional<ContainerIdentity> ResolveContainerIdentity(const std::string& app
         if (!status.FromString(serialized) || !status.pid.IsSet() || status.pid.Value() <= 1) {
             continue;
         }
-        if (!instance_id.empty() && status.bundle.IsSet() &&
-            status.bundle.Value().find(instance_id) == std::string::npos) {
+        if (!instance_id.empty() &&
+            (!status.bundle.IsSet() || status.bundle.Value().find(instance_id) == std::string::npos)) {
             continue;
         }
 
@@ -591,7 +616,6 @@ bool MatchProcNetTcp(const std::string& proc_path,
             if (st != "01" || uid != expected_uid || rem_col != expected_rem) {
                 continue;
             }
-            // Match exact local endpoint or port-preserved NAT source port
             if (local_col == expected_local ||
                 (local_col.size() >= expected_src_port_suffix.size() &&
                  local_col.compare(local_col.size() - expected_src_port_suffix.size(),
@@ -651,8 +675,6 @@ bool VerifyContainerPeer(int fd, const ContainerIdentity& expected)
     return false;
 }
 
-#endif // SOFTMIC_ENFORCE_EGRESS_PEERS
-
 std::optional<DaemonConfig> LoadConfig(const std::string& path)
 {
     std::ifstream input(path);
@@ -670,6 +692,9 @@ std::optional<DaemonConfig> LoadConfig(const std::string& path)
     }
 
     DaemonConfig config;
+    config.enforce_egress_peers = parsed.enforce_egress_peers.IsSet()
+        ? parsed.enforce_egress_peers.Value()
+        : true;
     config.inward_port = parsed.inward.port.Value();
     config.certificate = parsed.inward.certificate.Value();
     config.private_key = parsed.inward.private_key.Value();
@@ -776,7 +801,7 @@ int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, 
         }
         default:
             break;
-    }
+        }
     return 0;
 }
 
@@ -790,19 +815,21 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
 
     switch (reason) {
         case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION: {
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
+            bool enforce_peers = true;
             std::string active_app;
             std::string active_instance;
             {
                 std::lock_guard<std::mutex> state_lock(app->shared->mutex);
+                enforce_peers = app->shared->enforce_egress_peers;
                 active_app = app->shared->active_app_id;
                 active_instance = app->shared->active_instance_id;
             }
-            if (active_app != app->config.app_id || active_instance.empty()) {
+
+            if (enforce_peers && (active_app != app->config.app_id || active_instance.empty())) {
                 log_debug("Rejecting connection for inactive app " << app->config.app_id);
                 return -1;
             }
-#endif
+
             {
                 std::lock_guard<std::mutex> lock(app->mutex);
                 if (app->client != nullptr) {
@@ -810,18 +837,17 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                     return -1;
                 }
             }
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
-            const int fd = lws_get_socket_fd(wsi);
-            const auto identity = ResolveContainerIdentity(app->config.app_id, active_instance);
-            if (!identity || !VerifyContainerPeer(fd, *identity)) {
-                log_error("Rejected unauthenticated peer on egress port for " << app->config.app_id);
-                return -1;
-            }
-            {
+
+            if (enforce_peers) {
+                const int fd = lws_get_socket_fd(wsi);
+                const auto identity = ResolveContainerIdentity(app->config.app_id, active_instance);
+                if (!identity || !VerifyContainerPeer(fd, *identity)) {
+                    log_error("Rejected unauthenticated peer on egress port for " << app->config.app_id);
+                    return -1;
+                }
                 std::lock_guard<std::mutex> lock(app->mutex);
                 app->pending_instance_id = active_instance;
             }
-#endif
             break;
         }
         case LWS_CALLBACK_ESTABLISHED: {
@@ -831,16 +857,19 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 if (app->client != nullptr && app->client != wsi) {
                     return -1;
                 }
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
-                if (app->shared->active_app_id != app->config.app_id ||
-                    app->pending_instance_id.empty() ||
-                    app->pending_instance_id != app->shared->active_instance_id) {
+                if (app->shared->enforce_egress_peers) {
+                    if (app->shared->active_app_id != app->config.app_id ||
+                        app->pending_instance_id.empty() ||
+                        app->pending_instance_id != app->shared->active_instance_id) {
+                        app->pending_instance_id.clear();
+                        return -1;
+                    }
+                    app->client_instance_id = std::move(app->pending_instance_id);
                     app->pending_instance_id.clear();
-                    return -1;
+                } else {
+                    app->client_instance_id.clear();
+                    app->pending_instance_id.clear();
                 }
-                app->client_instance_id = std::move(app->pending_instance_id);
-                app->pending_instance_id.clear();
-#endif
                 app->client = wsi;
                 app->close_client = false;
                 app->sync_pending = true;
@@ -876,18 +905,18 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 return -1;
             }
 
-#ifdef SOFTMIC_ENFORCE_EGRESS_PEERS
-            const bool instance_matches = (!app->shared->active_instance_id.empty()) &&
-                                          (app->client_instance_id == app->shared->active_instance_id);
-            const bool is_active = (app->shared->active_app_id == app->config.app_id) && instance_matches;
-            if (!is_active) {
-                log_info("Evicting non-active app instance " << app->client_instance_id
-                         << " for " << app->config.app_id);
-                return -1;
+            bool is_active = (app->shared->active_app_id == app->config.app_id);
+            if (app->shared->enforce_egress_peers) {
+                const bool instance_matches = (!app->shared->active_instance_id.empty()) &&
+                                              (app->client_instance_id == app->shared->active_instance_id);
+                is_active = is_active && instance_matches;
+                if (!is_active) {
+                    log_info("Evicting non-active app instance " << app->client_instance_id
+                             << " for " << app->config.app_id);
+                    return -1;
+                }
             }
-#else
-            const bool is_active = (app->shared->active_app_id == app->config.app_id);
-#endif
+
             const bool can_stream = is_active && app->shared->upstream_connected;
 
             if (app->sync_pending) {
@@ -1008,6 +1037,9 @@ int main(int argc, char** argv)
     lws_set_log_level(DebugLoggingEnabled() ? (LLL_ERR | LLL_WARN | LLL_NOTICE) : LLL_ERR, nullptr);
 
     SharedState shared;
+    shared.enforce_egress_peers = config->enforce_egress_peers;
+    log_info("Egress peer verification: " << (shared.enforce_egress_peers ? "enabled" : "disabled"));
+
     IngressEndpoint ingress(&shared);
     std::vector<std::unique_ptr<AppEndpoint>> apps;
     for (const auto& app_cfg : config->apps) {
@@ -1066,6 +1098,9 @@ int main(int argc, char** argv)
         app_vhost_v4.iface = apps[i]->config.outward_address_v4.c_str();
         app_vhost_v4.protocols = app_protocol_tables[i].data();
         app_vhost_v4.vhost_name = apps[i]->vhost_name_v4.c_str();
+#ifdef LWS_WITH_IPV6
+        app_vhost_v4.options = LWS_SERVER_OPTION_DISABLE_IPV6;
+#endif
 
         apps[i]->vhost_v4 = lws_create_vhost(context, &app_vhost_v4);
         if (apps[i]->vhost_v4 == nullptr) {

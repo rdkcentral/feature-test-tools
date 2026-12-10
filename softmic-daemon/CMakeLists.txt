@@ -48,7 +48,6 @@ pkg_check_modules(WPEFRAMEWORKCORE REQUIRED IMPORTED_TARGET WPEFrameworkCore)
 pkg_check_modules(WPEFRAMEWORKWEBSOCKET REQUIRED IMPORTED_TARGET WPEFrameworkWebSocket)
 
 option(SOFTMIC_BUILD_TEST_APP "Build the softmic WebSocket sample client" OFF)
-option(SOFTMIC_ENFORCE_EGRESS_PEERS "Enforce active container PID/UID check on app egress ports" OFF)
 
 add_executable(softmic-daemon src/main.cpp)
 

@@ -1,4 +1,5 @@
 {
+  "enforceEgressPeers": true,
   "inward": {
     "port": 9880,
     "certificate": "/etc/softmic/server.crt",

@@ -116,8 +116,8 @@ sequenceDiagram
 - The daemon subscribes to `LifecycleManager.onAppLifecycleStateChanged` and
   seeds its startup state by calling `AppManager.getLoadedApps`.
 - The queue is bounded to 256 KB per app. When full, oldest frames are dropped.
-- `SOFTMIC_ENFORCE_EGRESS_PEERS=ON` additionally rejects egress peers outside
-  the active app container by checking the container PID and UID.
+- `"enforceEgressPeers":true` in `softmic.json` configuration additionally rejects
+  egress peers outside the active app container by checking the container PID and UID.
 
 ## Data Exchange Protocol
 
@@ -255,6 +255,7 @@ The default configuration is `config/softmic.json` and is installed as
 
 ```json
 {
+  "enforceEgressPeers":true,
   "inward": {
     "port": 9880,
     "certificate": "/etc/softmic/server.crt",
@@ -273,6 +274,7 @@ The default configuration is `config/softmic.json` and is installed as
 
 Configuration rules:
 
+- `enforceEgressPeers` shall be boolean which shall enable/disable the peer PID validation.
 - `inward.port` must be non-zero and distinct from every app outward port.
 - Both TLS file paths must exist when the daemon starts.
 - `appId` and `outwardPort` must be unique within the configuration.
@@ -306,11 +308,8 @@ clear the active state only when they match the current app and instance.
 
 The ingress endpoint uses TLS but does not perform client-certificate
 authentication. Loopback binding limits local exposure. The app egress
-endpoint is plain WebSocket and can also be restricted at build time:
-
-```sh
-cmake -S . -B build -DSOFTMIC_ENFORCE_EGRESS_PEERS=ON
-```
+endpoint is plain WebSocket and can also be restricted by modifying
+the `enforceEgressPeers` in configuration.
 
 When enabled, the daemon:
 
@@ -323,10 +322,9 @@ Without this option, the listener is unauthenticated beyond reachability and
 network binding. Bind private interfaces deliberately and do not expose app
 ports beyond the local container network.
 
-When `SOFTMIC_ENFORCE_EGRESS_PEERS` is enabled at build time, softmic-daemon verifies
-that incoming WebSocket connections on each application's egress port originate from
-the currently active container instance (`appInstanceId`) before accepting the connection
-or streaming audio.
+When `enforceEgressPeers` is enabled, softmic-daemon verifies that incoming WebSocket connections
+on each application's egress port originate from the currently active container instance (`appInstanceId`)
+before accepting the connection or streaming audio.
 
 Because containerized applications communicate with the host over NAT/loopback (`127.0.0.1`)
 without Unix domain socket mounts—and all containers currently run under the shared `ralf` UID (`30000`)
@@ -349,9 +347,10 @@ transitions via `org.rdk.LifecycleManager.1.onAppLifecycleStateChanged`.
  - If a new instance of the same `appId` becomes `ACTIVE` or the active app changes, MarkSyncPending flags `close_client = true` and disconnects the stale instance immediately.
 
 
-## TLS Certificate Setup
+## One-time TLS Certificate Setup
 
-Generate a key and self-signed certificate outside the source tree:
+Control manager by default uses TLS enabled connections over websocket for audio streaming.
+Generate a key and self-signed certificate outside the source tree(on device) one time:
 
 ```sh
 umask 077
@@ -427,7 +426,7 @@ a systemd drop-in if the device uses a different Thunder address.
 
 | Mode | CMake Flag | Behavior |
 | -- | -- | -- |
-| Development / Host Testing | `-DSOFTMIC_BUILD_TEST_APP=ON -DSOFTMIC_ENFORCE_EGRESS_PEERS=OFF` | Allows local host tools (softmic-test-app) to connect to `127.0.0.1:<port>` without a crun container. |
+| Development / Host Testing | `-DSOFTMIC_BUILD_TEST_APP=ON` and `enforceEgressPeers` disabled in configuration | Allows local host tools (softmic-test-app) to connect to `127.0.0.1:<port>` without a crun container. |
 
 ## Larboard Environment
 
@@ -450,10 +449,10 @@ LICENSE = "CLOSED"
 
 SRC_URI = "${CMF_GITHUB_ROOT}/feature-test-tools;${CMF_GITHUB_SRC_URI_SUFFIX}"
 SRCREV = "${AUTOREV}"  <=== Replace with SHA
-PV = "0.1.0"
+PV = "0.0.1"
 PR = "r0"
 
-S = "${WORKDIR}/git/feature-test-tools/softmic-daemon"
+S = "${WORKDIR}/git/softmic-daemon"
 
 inherit cmake pkgconfig systemd useradd
 
