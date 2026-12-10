@@ -43,6 +43,7 @@ struct ClientState {
     lws* wsi = nullptr;
     bool connected = false;
     bool sync_req_sent = false;
+    bool failed = false;
     uint64_t audio_frames = 0;
     uint64_t audio_bytes = 0;
 };
@@ -75,6 +76,7 @@ int ClientCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void*
                 const int written = lws_write(wsi, buf.data() + LWS_PRE, kSyncReq.size(), LWS_WRITE_TEXT);
                 if (written < static_cast<int>(kSyncReq.size())) {
                     std::cerr << "Failed to send SYNC_REQ\n";
+                    state->failed = true;
                     g_running = 0;
                     return -1;
                 }
@@ -102,12 +104,16 @@ int ClientCallback(lws* wsi, enum lws_callback_reasons reason, void* user, void*
                       << (in != nullptr ? std::string_view(static_cast<const char*>(in), len) : "unknown")
                       << std::endl;
             state->connected = false;
+            state->failed = true;
             state->wsi = nullptr;
             g_running = 0;
             break;
         }
         case LWS_CALLBACK_CLIENT_CLOSED: {
             std::cout << "Disconnected" << std::endl;
+            if (g_running != 0) {
+                state->failed = true;
+            }
             state->connected = false;
             state->wsi = nullptr;
             g_running = 0;
@@ -207,5 +213,5 @@ int main(int argc, char** argv)
     }
 
     lws_context_destroy(context);
-    return ERROR_NONE;
+    return state.failed ? ERROR_CONNECTION : ERROR_NONE;
 }

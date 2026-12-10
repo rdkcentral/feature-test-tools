@@ -28,7 +28,6 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sstream>
 #endif // SOFTMIC_ENFORCE_EGRESS_PEERS
 
 #include <algorithm>
@@ -108,6 +107,7 @@ struct SharedState {
     std::string active_instance_id;
     bool upstream_connected = false;
     uint64_t epoch = 0;
+    uint64_t lifecycle_events = 0;
     std::vector<AppEndpoint*> apps;
 };
 
@@ -439,6 +439,12 @@ class LifecycleWatcher {
 
  private:
     void SeedActiveAppSnapshot() {
+        uint64_t start_events = 0;
+        {
+            std::lock_guard<std::mutex> lock(state_.mutex);
+            start_events = state_.lifecycle_events;
+        }
+
         WPEFramework::JSONRPC::LinkType<WPEFramework::Core::JSON::IElement> app_manager(
                 kAppManagerCallsign, nullptr, false, std::string());
         WPEFramework::Core::JSON::Container params;
@@ -450,19 +456,45 @@ class LifecycleWatcher {
             log_debug("AppManager.getLoadedApps snapshot failed: " << rc);
             return;
         }
+
+        std::string found_app_id;
+        std::string found_instance_id;
+        std::string found_state;
         auto it = response.Elements();
         while (it.Next()) {
             const LoadedAppJson& item = it.Current();
             const std::string& state = item.lifecycle_state.Value();
             if ((state == "APP_STATE_ACTIVE" || state == "ACTIVE") && !item.app_id.Value().empty()) {
-                log_info("Seeded active app from snapshot: " << item.app_id.Value());
-                SetLifecycleState(state_, item.app_id.Value(), item.app_instance_id.Value(), state);
+                found_app_id = item.app_id.Value();
+                found_instance_id = item.app_instance_id.Value();
+                found_state = state;
                 break;
             }
+        }
+
+        bool stale = false;
+        {
+            std::lock_guard<std::mutex> lock(state_.mutex);
+            if (state_.lifecycle_events != start_events) {
+                stale = true;
+            }
+        }
+        if (stale) {
+            log_debug("Discarding stale getLoadedApps snapshot; live lifecycle event arrived in flight");
+            return;
+        }
+
+        if (!found_app_id.empty()) {
+            log_info("Seeded active app from snapshot: " << found_app_id);
+            SetLifecycleState(state_, found_app_id, found_instance_id, found_state);
         }
     }
 
     void OnLifecycleChanged(const LifecycleNotification& notification) {
+        {
+            std::lock_guard<std::mutex> lock(state_.mutex);
+            ++state_.lifecycle_events;
+        }
         log_info("Lifecycle state changed for app " << notification.app_id.Value()
                  << " to " << notification.new_state.Value());
         SetLifecycleState(state_, notification.app_id.Value(),
@@ -522,25 +554,33 @@ std::optional<ContainerIdentity> ResolveContainerIdentity(const std::string& app
     return std::nullopt;
 }
 
-bool VerifyContainerPeer(int fd, const ContainerIdentity& expected)
+std::string FormatProcIpv4Endpoint(const sockaddr_in& addr)
 {
-    sockaddr_storage local_addr {};
-    socklen_t local_len = sizeof(local_addr);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local_addr), &local_len) != 0) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%08X:%04X", addr.sin_addr.s_addr, ntohs(addr.sin_port));
+    return buf;
+}
+
+std::string FormatProcIpv6Endpoint(const sockaddr_in6& addr)
+{
+    uint32_t words[4];
+    std::memcpy(words, addr.sin6_addr.s6_addr, sizeof(words));
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%08X%08X%08X%08X:%04X",
+                  words[0], words[1], words[2], words[3], ntohs(addr.sin6_port));
+    return buf;
+}
+
+bool MatchProcNetTcp(const std::string& proc_path,
+                     const std::string& expected_local,
+                     const std::string& expected_rem,
+                     const std::string& expected_src_port_suffix,
+                     uid_t expected_uid)
+{
+    std::ifstream proc_tcp(proc_path);
+    if (!proc_tcp) {
         return false;
     }
-
-    if (local_addr.ss_family != AF_INET) {
-        return false;
-    }
-
-    const auto* local_in = reinterpret_cast<const sockaddr_in*>(&local_addr);
-
-    char expected_rem[32];
-    std::snprintf(expected_rem, sizeof(expected_rem), "%08X:%04X",
-                  local_in->sin_addr.s_addr, ntohs(local_in->sin_port));
-
-    std::ifstream proc_tcp("/proc/" + std::to_string(expected.pid) + "/net/tcp");
     std::string line;
     std::getline(proc_tcp, line); // skip header
     while (std::getline(proc_tcp, line)) {
@@ -548,13 +588,69 @@ bool VerifyContainerPeer(int fd, const ContainerIdentity& expected)
         std::string sl, local_col, rem_col, st, tx_rx, tr_tm, retrnsmt;
         uid_t uid = 0;
         if (iss >> sl >> local_col >> rem_col >> st >> tx_rx >> tr_tm >> retrnsmt >> uid) {
-            if (st == "01" && rem_col == expected_rem && uid == expected.uid) {
+            if (st != "01" || uid != expected_uid || rem_col != expected_rem) {
+                continue;
+            }
+            // Match exact local endpoint or port-preserved NAT source port
+            if (local_col == expected_local ||
+                (local_col.size() >= expected_src_port_suffix.size() &&
+                 local_col.compare(local_col.size() - expected_src_port_suffix.size(),
+                                   expected_src_port_suffix.size(), expected_src_port_suffix) == 0)) {
                 return true;
             }
         }
     }
     return false;
 }
+
+bool VerifyContainerPeer(int fd, const ContainerIdentity& expected)
+{
+    sockaddr_storage local_addr {};
+    sockaddr_storage peer_addr {};
+    socklen_t local_len = sizeof(local_addr);
+    socklen_t peer_len = sizeof(peer_addr);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&local_addr), &local_len) != 0 ||
+        ::getpeername(fd, reinterpret_cast<sockaddr*>(&peer_addr), &peer_len) != 0) {
+        return false;
+    }
+
+    if (local_addr.ss_family != peer_addr.ss_family) {
+        return false;
+    }
+
+    const std::string pid_str = std::to_string(expected.pid);
+
+    if (local_addr.ss_family == AF_INET) {
+        const auto* local_in = reinterpret_cast<const sockaddr_in*>(&local_addr);
+        const auto* peer_in = reinterpret_cast<const sockaddr_in*>(&peer_addr);
+
+        char src_port[8];
+        std::snprintf(src_port, sizeof(src_port), ":%04X", ntohs(peer_in->sin_port));
+
+        return MatchProcNetTcp("/proc/" + pid_str + "/net/tcp",
+                               FormatProcIpv4Endpoint(*peer_in),
+                               FormatProcIpv4Endpoint(*local_in),
+                               src_port,
+                               expected.uid);
+    }
+
+    if (local_addr.ss_family == AF_INET6) {
+        const auto* local_in6 = reinterpret_cast<const sockaddr_in6*>(&local_addr);
+        const auto* peer_in6 = reinterpret_cast<const sockaddr_in6*>(&peer_addr);
+
+        char src_port[8];
+        std::snprintf(src_port, sizeof(src_port), ":%04X", ntohs(peer_in6->sin6_port));
+
+        return MatchProcNetTcp("/proc/" + pid_str + "/net/tcp6",
+                               FormatProcIpv6Endpoint(*peer_in6),
+                               FormatProcIpv6Endpoint(*local_in6),
+                               src_port,
+                               expected.uid);
+    }
+
+    return false;
+}
+
 #endif // SOFTMIC_ENFORCE_EGRESS_PEERS
 
 std::optional<DaemonConfig> LoadConfig(const std::string& path)
@@ -842,7 +938,8 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
             }
             break;
         }
-        case LWS_CALLBACK_CLOSED: {
+        case LWS_CALLBACK_CLOSED:
+        case LWS_CALLBACK_WSI_DESTROY: {
             std::lock_guard<std::mutex> lock(app->mutex);
             if (app->client == wsi) {
                 app->client = nullptr;
@@ -852,6 +949,8 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 app->queue.clear();
                 app->queued_bytes = 0;
                 log_info("App client disconnected for " << app->config.app_id);
+            } else if (app->client == nullptr) {
+                app->pending_instance_id.clear();
             }
             break;
         }
