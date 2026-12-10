@@ -678,7 +678,7 @@ auto ResolveContainerIdentity(const std::string& app_id,
 
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(root_path, ec)) {
-            if (ec || !entry.is_directory(ec)) {
+            if (!entry.is_directory(ec)) {
                 continue;
             }
             if (entry.path().filename().string().find(needle) == std::string::npos) {
