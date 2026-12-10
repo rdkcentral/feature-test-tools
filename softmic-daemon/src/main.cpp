@@ -289,6 +289,11 @@ struct CrunStatusJson : public WPEFramework::Core::JSON::Container {
     WPEFramework::Core::JSON::String bundle;
 };
 
+struct OciConfigJson : public WPEFramework::Core::JSON::Container {
+    OciConfigJson() { Add(_T("hostname"), &hostname); }
+    WPEFramework::Core::JSON::String hostname;
+};
+
 struct LifecycleNotification : public WPEFramework::Core::JSON::Container {
     LifecycleNotification() {
         Add(_T("appId"), &app_id);
@@ -626,8 +631,7 @@ std::optional<uint64_t> ReadNamespaceInode(pid_t pid, const char* ns_name)
     return static_cast<uint64_t>(st.st_ino);
 }
 
-auto ResolveContainerIdentity(const std::string& app_id,
-                              const std::string& instance_id)
+auto ResolveContainerIdentity(const std::string& app_id, const std::string& instance_id)
 {
     using Result = decltype(std::make_optional(ContainerIdentity{}));
 
@@ -635,29 +639,78 @@ auto ResolveContainerIdentity(const std::string& app_id,
         return Result{};
     }
 
-    const std::filesystem::path state_path =
-        std::filesystem::path("/run/crun") / instance_id / "state.json";
-    std::ifstream state_file(state_path);
-    if (!state_file.is_open()) {
-        log_debug("Container state file not found: " << state_path.string());
+    pid_t pid = 0;
+
+    // 1. Primary: RALF bundle directory (/tmp/ralf/<instance_id>/)
+    const std::filesystem::path ralf_dir = std::filesystem::path("/tmp/ralf") / instance_id;
+    const std::filesystem::path pid_path = ralf_dir / "container.pid";
+    const std::filesystem::path cfg_path = ralf_dir / "config.json";
+
+    std::ifstream pid_file(pid_path);
+    std::ifstream cfg_file(cfg_path);
+    if (pid_file.is_open() && cfg_file.is_open()) {
+        const std::string cfg_raw((std::istreambuf_iterator<char>(cfg_file)),
+                                  std::istreambuf_iterator<char>());
+        OciConfigJson oci_cfg;
+        if (!oci_cfg.FromString(cfg_raw) || oci_cfg.hostname.Value() != app_id) {
+            log_error("Container hostname mismatch for appId " << app_id << ": " << oci_cfg.hostname.Value());
+            return Result{};
+        }
+        long parsed_pid = 0;
+        if (pid_file >> parsed_pid && parsed_pid > 0) {
+            pid = static_cast<pid_t>(parsed_pid);
+        }
+    }
+
+    // 2. Fallback: /run/rdk/crun/<prefix>_<app_id>_<instance_prefix>/status
+    if (pid <= 0) {
+        static constexpr const char* kCrunRoots[] = {"/run/rdk/crun", "/run/crun"};
+        static constexpr const char* kStatusFiles[] = {"status", "state.json"};
+        const std::string needle = "_" + app_id + "_" + instance_id.substr(0, std::min<size_t>(instance_id.size(), 16));
+
+        std::error_code ec;
+        for (const char* root : kCrunRoots) {
+            const std::filesystem::path root_path(root);
+            if (!std::filesystem::exists(root_path, ec)) {
+                continue;
+            }
+            for (const auto& entry : std::filesystem::directory_iterator(root_path, ec)) {
+                if (ec || !entry.is_directory(ec)) {
+                    continue;
+                }
+                if (entry.path().filename().string().find(needle) == std::string::npos) {
+                    continue;
+                }
+                for (const char* fname : kStatusFiles) {
+                    const std::filesystem::path candidate = entry.path() / fname;
+                    std::ifstream sf(candidate);
+                    if (!sf.is_open()) {
+                        continue;
+                    }
+                    const std::string raw((std::istreambuf_iterator<char>(sf)),
+                                          std::istreambuf_iterator<char>());
+                    CrunStatusJson status;
+                    if (status.FromString(raw) && status.pid.Value() > 0 &&
+                        status.bundle.Value().find(instance_id) != std::string::npos) {
+                        pid = static_cast<pid_t>(status.pid.Value());
+                        break;
+                    }
+                }
+                if (pid > 0) {
+                    break;
+                }
+            }
+            if (pid > 0) {
+                break;
+            }
+        }
+    }
+
+    if (pid <= 0) {
+        log_debug("Container identity not found for app " << app_id << " instance " << instance_id);
         return Result{};
     }
 
-    const std::string raw((std::istreambuf_iterator<char>(state_file)),
-                          std::istreambuf_iterator<char>());
-    CrunStatusJson status;
-    if (!status.FromString(raw) || status.pid.Value() == 0) {
-        log_debug("Failed to parse crun state for instance " << instance_id);
-        return Result{};
-    }
-
-    const std::string bundle = status.bundle.Value();
-    if (bundle.find(app_id) == std::string::npos) {
-        log_error("Container bundle mismatch for appId " << app_id << ": " << bundle);
-        return Result{};
-    }
-
-    const pid_t pid = static_cast<pid_t>(status.pid.Value());
     const auto pid_ns = ReadNamespaceInode(pid, "pid");
     const auto net_ns = ReadNamespaceInode(pid, "net");
     if (!pid_ns || !net_ns) {
