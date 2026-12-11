@@ -135,6 +135,8 @@ struct AppEndpoint {
     bool close_client = false;
     std::deque<AudioFrame> queue;
     size_t queued_bytes = 0;
+    uint64_t audio_frames_sent = 0;
+    uint64_t audio_bytes_sent = 0;
     bool sync_pending = true;
 };
 
@@ -961,6 +963,8 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 }
                 app->client = wsi;
                 app->close_client = false;
+                app->audio_frames_sent = 0;
+                app->audio_bytes_sent = 0;
                 app->sync_pending = true;
                 app->queue.clear();
                 app->queued_bytes = 0;
@@ -1050,6 +1054,8 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 if (written != static_cast<int>(frame.bytes.size())) {
                     return -1;
                 }
+                ++app->audio_frames_sent;
+                app->audio_bytes_sent += frame.bytes.size();
                 if (!app->queue.empty()) {
                     lws_callback_on_writable(wsi);
                 }
@@ -1060,6 +1066,9 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
         case LWS_CALLBACK_WSI_DESTROY: {
             std::lock_guard<std::mutex> lock(app->mutex);
             if (app->client == wsi) {
+                log_info("Audio session totals for " << app->config.app_id
+                         << ": sent_frames=" << app->audio_frames_sent
+                         << " sent_bytes=" << app->audio_bytes_sent);
                 app->client = nullptr;
                 app->client_instance_id.clear();
                 app->pending_instance_id.clear();
