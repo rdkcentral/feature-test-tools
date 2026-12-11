@@ -197,6 +197,7 @@ void MarkSyncPending(SharedState& state)
 void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
 {
     bool wake = false;
+    bool frame_dropped = false;
     {
         std::lock_guard<std::mutex> state_lock(state.mutex);
         if (!state.upstream_connected) {
@@ -208,11 +209,15 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
             }
             std::lock_guard<std::mutex> app_lock(app->mutex);
             if (app->client == nullptr || app->close_client) {
+                log_debug("Frame dropped: app " << app->config.app_id << " not connected");
+                frame_dropped = true;
                 continue;
             }
             if (state.enforce_egress_peers &&
                 (state.active_instance_id.empty() ||
                  app->client_instance_id != state.active_instance_id)) {
+                log_debug("Frame dropped: app " << app->config.app_id << " instance mismatch");
+                frame_dropped = true;
                 continue;
             }
             while (!app->queue.empty() && app->queued_bytes + size > kMaxQueuedAudioBytes) {
@@ -221,6 +226,7 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
                 app->queue.pop_front();
                 ++app->audio_frames_dropped;
                 app->audio_bytes_dropped += dropped_size;
+                log_debug("Frame dropped due to queue overflow for " << app->config.app_id);
             }
             if (size <= kMaxQueuedAudioBytes) {
                 AudioFrame frame;
@@ -1079,11 +1085,26 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
         case LWS_CALLBACK_WSI_DESTROY: {
             std::lock_guard<std::mutex> lock(app->mutex);
             if (app->client == wsi) {
+                uint64_t frames_in_queue = app->queue.size();
+                uint64_t bytes_in_queue = app->queued_bytes;
+
+                if (frames_in_queue > 0) {
+                    log_info("Dropping " << frames_in_queue << " frames (" << bytes_in_queue
+                             << " bytes) still queued at app disconnection for " << app->config.app_id);
+                    app->audio_frames_dropped += frames_in_queue;
+                    app->audio_bytes_dropped += bytes_in_queue;
+                }
+
                 log_info("Audio session metrics for " << app->config.app_id
                          << ": Tx frames=" << app->audio_frames_sent
                          << " Tx bytes=" << app->audio_bytes_sent
                          << " dropped frames=" << app->audio_frames_dropped
-                         << " dropped bytes=" << app->audio_bytes_dropped);
+                         << " dropped bytes=" << app->audio_bytes_dropped
+                         << " (drop rate: " << (app->audio_frames_dropped > 0 ?
+                             std::to_string(100.0 * app->audio_frames_dropped /
+                             (app->audio_frames_sent + app->audio_frames_dropped)) : "0")
+                         << "%)");
+
                 app->client = nullptr;
                 app->client_instance_id.clear();
                 app->pending_instance_id.clear();
