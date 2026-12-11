@@ -1,0 +1,20 @@
+[Unit]
+Description=Soft microphone audio bridge
+After=network.target WPEFramework.service
+Wants=WPEFramework.service
+
+[Service]
+Type=simple
+User=softmic
+Group=softmic
+#Environment=SOFTMIC_DEBUG=true
+Environment=THUNDER_ACCESS=127.0.0.1:9998
+ExecStart=/usr/bin/softmic-daemon /etc/softmic/softmic.json
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=true
+ProtectHome=true
+AmbientCapabilities=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+
+[Install]
+WantedBy=multi-user.target
