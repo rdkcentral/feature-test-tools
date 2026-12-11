@@ -197,7 +197,6 @@ void MarkSyncPending(SharedState& state)
 void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
 {
     bool wake = false;
-    bool frame_dropped = false;
     {
         std::lock_guard<std::mutex> state_lock(state.mutex);
         if (!state.upstream_connected) {
@@ -210,14 +209,12 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
             std::lock_guard<std::mutex> app_lock(app->mutex);
             if (app->client == nullptr || app->close_client) {
                 log_debug("Frame dropped: app " << app->config.app_id << " not connected");
-                frame_dropped = true;
                 continue;
             }
             if (state.enforce_egress_peers &&
                 (state.active_instance_id.empty() ||
                  app->client_instance_id != state.active_instance_id)) {
                 log_debug("Frame dropped: app " << app->config.app_id << " instance mismatch");
-                frame_dropped = true;
                 continue;
             }
             while (!app->queue.empty() && app->queued_bytes + size > kMaxQueuedAudioBytes) {
