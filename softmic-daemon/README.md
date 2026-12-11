@@ -346,7 +346,6 @@ transitions via `org.rdk.LifecycleManager.1.onAppLifecycleStateChanged`.
  - Before queuing or writing any audio frame, softmic-daemon re-verifies `client_instance_id == active_instance_id`.
  - If a new instance of the same `appId` becomes `ACTIVE` or the active app changes, MarkSyncPending flags `close_client = true` and disconnects the stale instance immediately.
 
-
 ## One-time TLS Certificate Setup
 
 Control manager by default uses TLS enabled connections over websocket for audio streaming.
@@ -385,6 +384,21 @@ systemctl restart softmic-daemon.service
 
 The certificate SAN must match the host used by controlMgr. Do not disable
 certificate or hostname verification to work around a mismatch.
+
+## One-time runtime user creation for daemon service
+
+softmic-daemon service runs as a non-root mode. Following command execution on device helps to create the required user and permissions
+if it is not configured at image build-time.
+```sh
+addgroup -S softmic
+adduser -S -D -H -G softmic -s /sbin/nologin softmic
+
+chown root:softmic /etc/softmic /etc/softmic/server.key
+chmod 0750 /etc/softmic
+chmod 0640 /etc/softmic/server.key
+
+systemctl restart softmic-daemon.service
+```
 
 ## Build and Run
 
