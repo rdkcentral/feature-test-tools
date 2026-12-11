@@ -137,6 +137,8 @@ struct AppEndpoint {
     size_t queued_bytes = 0;
     uint64_t audio_frames_sent = 0;
     uint64_t audio_bytes_sent = 0;
+    uint64_t audio_frames_dropped = 0;
+    uint64_t audio_bytes_dropped = 0;
     bool sync_pending = true;
 };
 
@@ -147,6 +149,8 @@ struct IngressEndpoint {
     lws_vhost* vhost = nullptr;
     std::mutex mutex;
     lws* active_client = nullptr;
+    uint64_t audio_frames_received = 0;
+    uint64_t audio_bytes_received = 0;
 };
 
 void WakeEventLoop(SharedState& state)
@@ -212,8 +216,11 @@ void PublishAudio(SharedState& state, const uint8_t* bytes, size_t size)
                 continue;
             }
             while (!app->queue.empty() && app->queued_bytes + size > kMaxQueuedAudioBytes) {
-                app->queued_bytes -= app->queue.front().bytes.size();
+                const size_t dropped_size = app->queue.front().bytes.size();
+                app->queued_bytes -= dropped_size;
                 app->queue.pop_front();
+                ++app->audio_frames_dropped;
+                app->audio_bytes_dropped += dropped_size;
             }
             if (size <= kMaxQueuedAudioBytes) {
                 AudioFrame frame;
@@ -871,6 +878,8 @@ int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, 
                 }
             }
             if (lws_frame_is_binary(wsi) != 0 && in != nullptr && len > 0) {
+                ingress->audio_frames_received++;
+                ingress->audio_bytes_received += len;
                 PublishAudio(*ingress->shared, static_cast<const uint8_t*>(in), len);
             }
             break;
@@ -886,6 +895,8 @@ int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, 
             }
             if (was_active) {
                 SetUpstreamConnected(*ingress->shared, false);
+                log_info("controlMgr WSS session metrics: Rx frames=" << ingress->audio_frames_received
+                         << " Rx bytes=" << ingress->audio_bytes_received);
                 log_info("controlMgr WSS session closed");
             }
             break;
@@ -965,6 +976,8 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 app->close_client = false;
                 app->audio_frames_sent = 0;
                 app->audio_bytes_sent = 0;
+                app->audio_frames_dropped = 0;
+                app->audio_bytes_dropped = 0;
                 app->sync_pending = true;
                 app->queue.clear();
                 app->queued_bytes = 0;
@@ -1066,9 +1079,11 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
         case LWS_CALLBACK_WSI_DESTROY: {
             std::lock_guard<std::mutex> lock(app->mutex);
             if (app->client == wsi) {
-                log_info("Audio session totals for " << app->config.app_id
-                         << ": sent_frames=" << app->audio_frames_sent
-                         << " sent_bytes=" << app->audio_bytes_sent);
+                log_info("Audio session metrics for " << app->config.app_id
+                         << ": Tx frames=" << app->audio_frames_sent
+                         << " Tx bytes=" << app->audio_bytes_sent
+                         << " dropped frames=" << app->audio_frames_dropped
+                         << " dropped bytes=" << app->audio_bytes_dropped);
                 app->client = nullptr;
                 app->client_instance_id.clear();
                 app->pending_instance_id.clear();
