@@ -16,7 +16,7 @@
       "appId": "com.rdkcentral.youtube-exp",
       "outwardAddress": "::1",
       "outwardAddressV4": "127.0.0.1",
-      "outwardPort": 9881
+      "outwardPort": 9882
     }
   ]
 }
