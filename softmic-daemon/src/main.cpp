@@ -26,6 +26,8 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <array>
@@ -48,6 +50,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <initializer_list>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -1135,7 +1138,195 @@ void CleanupResources(SharedState& shared, std::unique_ptr<LifecycleWatcher>& li
     }
 }
 
+struct ScopedFd {
+    int fd = -1;
+    explicit ScopedFd(int f) noexcept : fd(f) {}
+    ~ScopedFd() {
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+    int get() const noexcept { return fd; }
+    explicit operator bool() const noexcept { return fd >= 0; }
+    int release() noexcept {
+        int tmp = fd;
+        fd = -1;
+        return tmp;
+    }
+
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+};
+
+using ScopedFile = std::unique_ptr<FILE, decltype(&fclose)>;
+
+bool EqualsIgnoreCase(std::string_view a, std::string_view b)
+{
+    return (a.size() == b.size() &&
+            std::equal(a.begin(), a.end(), b.begin(), [](unsigned char c1, unsigned char c2) {
+                return std::tolower(c1) == std::tolower(c2);
+            }));
+}
+
+std::string_view Unquote(std::string_view val)
+{
+    if (val.size() >= 2 &&
+        ((val.front() == '"' && val.back() == '"') ||
+         (val.front() == '\'' && val.back() == '\''))) {
+        val.remove_prefix(1);
+        val.remove_suffix(1);
+    }
+    return val;
+}
+
+bool IsAnyBindMountedInMountInfo(std::initializer_list<std::string_view> target_paths)
+{
+    ScopedFile fp(fopen("/proc/self/mountinfo", "re"), &fclose);
+    if (!fp) {
+        log_error("Failed to open /proc/self/mountinfo: " << strerror(errno));
+        return true;
+    }
+
+    char line[1024];
+    while (fgets(line, sizeof(line), fp.get()) != nullptr) {
+        std::string_view sv(line);
+        size_t pos = 0;
+        int field = 0;
+
+        while (pos < sv.size()) {
+            size_t space = sv.find(' ', pos);
+            if (space == std::string_view::npos) {
+                space = sv.size();
+            }
+
+            if (field == 4) { // 5th space-delimited field (0-indexed 4) is mount_point
+                std::string_view mount_point = sv.substr(pos, space - pos);
+                for (std::string_view target : target_paths) {
+                    if (mount_point == target) {
+                        log_error(target << " is bind-mounted in mountinfo; rejecting");
+                        return true; // fp closed automatically by ScopedFile
+                    }
+                }
+                break;
+            }
+
+            pos = space + 1;
+            ++field;
+        }
+    }
+
+    return false;
+}
+
 }    // namespace
+
+bool IsDevCommunityBuild()
+{
+    constexpr const char* device_prop_file = "/etc/device.properties";
+    constexpr const char* parent_dir = "/etc";
+
+    // 1. Open file atomically rejecting symlinks on device.properties
+    ScopedFd fd(open(device_prop_file, O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
+    if (!fd) {
+        log_error("Failed to open " << device_prop_file << ": " << strerror(errno));
+        return false;
+    }
+
+    // 2. Verify regular file & check kernel mount-root attribute
+    struct statx stx {};
+    if (statx(fd.get(), "", AT_EMPTY_PATH, STATX_TYPE | STATX_BASIC_STATS, &stx) != 0) {
+        log_error("Failed to statx " << device_prop_file << ": " << strerror(errno));
+        return false;
+    }
+
+    if (!S_ISREG(stx.stx_mode)) {
+        log_error(device_prop_file << " is not a regular file");
+        return false;
+    }
+
+#ifdef STATX_ATTR_MOUNT_ROOT
+    if ((stx.stx_attributes_mask & STATX_ATTR_MOUNT_ROOT) &&
+        (stx.stx_attributes & STATX_ATTR_MOUNT_ROOT)) {
+        log_error(device_prop_file << " is a mount point; rejecting");
+        return false;
+    }
+#endif
+
+    // 3. Open /etc atomically rejecting symlinks on parent directory & verify same filesystem
+    {
+        ScopedFd dir_fd(open(parent_dir, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (!dir_fd) {
+            log_error("Failed to open " << parent_dir << " (possible symlink): " << strerror(errno));
+            return false;
+        }
+
+        struct statx dir_stx {};
+        if (statx(dir_fd.get(), "", AT_EMPTY_PATH, STATX_BASIC_STATS, &dir_stx) != 0 ||
+            stx.stx_dev_major != dir_stx.stx_dev_major ||
+            stx.stx_dev_minor != dir_stx.stx_dev_minor) {
+            log_error(device_prop_file << " device mismatch with " << parent_dir);
+            return false;
+        }
+    }
+
+    // 4. Single-pass check in /proc/self/mountinfo for both /etc/device.properties and /etc
+    if (IsAnyBindMountedInMountInfo({device_prop_file, parent_dir})) {
+        return false;
+    }
+
+    // 5. Transfer fd ownership to ScopedFile safely
+    FILE* raw_fp = fdopen(fd.get(), "r");
+    if (!raw_fp) {
+        log_error("fdopen failed for " << device_prop_file << ": " << strerror(errno));
+        return false; // fd remains owned by ScopedFd and closes automatically
+    }
+    fd.release(); // Ownership successfully transferred to raw_fp
+    ScopedFile fp(raw_fp, &fclose);
+
+    bool is_community = false;
+    bool is_dev = false;
+    bool found_community = false;
+    bool found_build_type = false;
+
+    char buf[512];
+    while (!(found_community && found_build_type) && fgets(buf, sizeof(buf), fp.get()) != nullptr) {
+        std::string_view sv(buf);
+
+        while (!sv.empty() && (sv.back() == '\n' || sv.back() == '\r')) {
+            sv.remove_suffix(1);
+        }
+
+        if (sv.empty() || sv.front() == '#') {
+            continue;
+        }
+
+        size_t eq_pos = sv.find('=');
+        if (eq_pos == std::string_view::npos) {
+            continue;
+        }
+
+        std::string_view key = sv.substr(0, eq_pos);
+        std::string_view val = Unquote(sv.substr(eq_pos + 1));
+
+        if (key == "COMMUNITY_BUILDS") {
+            log_info("COMMUNITY_BUILDS: " << val);
+            is_community = EqualsIgnoreCase(val, "true");
+            found_community = true;
+            if (!is_community) {
+                break;
+            }
+        } else if (key == "BUILD_TYPE") {
+            log_info("BUILD_TYPE: " << val);
+            is_dev = EqualsIgnoreCase(val, "dev");
+            found_build_type = true;
+            if (!is_dev) {
+                break;
+            }
+        }
+    }
+
+    return is_community && is_dev;
+}
 
 enum ErrorCode {
     ERROR_NONE = 0,
@@ -1154,6 +1345,13 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, SignalHandler);
 
     log_info("softmic-daemon v" << PROJECT_VERSION);
+
+    // PoC implementation; prevent functionality if not running on a community device or not dev build.
+    if (!IsDevCommunityBuild()) {
+        log_info("Not a community device or not a DEV build; exit gracefully.");
+        return ERROR_NONE;
+    }
+
     if (std::getenv("THUNDER_ACCESS") == nullptr) {
         log_error("THUNDER_ACCESS environment variable is not set (e.g: THUNDER_ACCESS=127.0.0.1:9998).");
         return ERROR_APP;
