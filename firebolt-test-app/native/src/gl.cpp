@@ -1282,6 +1282,8 @@ static const wl_simple_shell_listener simple_shell_listener = {
         (void)d; (void)s; (void)id; (void)n; (void)v; (void)x; (void)y; (void)w; (void)h; (void)o; (void)z;
     }, [](void* d, wl_simple_shell* s){
         (void)d; (void)s;
+    }, [](void* d, wl_simple_shell* s, uint32_t id, uint32_t parent_id, int32_t popup){
+        (void)d; (void)s; (void)id; (void)parent_id; (void)popup;
     }
 };
 
