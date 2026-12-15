@@ -840,13 +840,13 @@ int main(void)
                     }
                     INFO("Permissions: Internet = {}, Thunder = {}", hasInternetAccess, hasThunderAccess);
 
-                    auto intentResult = IFireboltAccessor::Instance().ActionsInterface().intent();
+                    auto intentResult = Firebolt::IFireboltAccessor::Instance().ActionsInterface().intent();
                     if (intentResult) {
                         try {
-                            Json parsedIntent = Json::parse(*intentResult);
-                            INFO("Available intent: {}", parsedIntent.dump());
+                            Json parsedIntent = Json::parse(intentResult->intent);
+                            INFO("Available intent: {}, intentId: {}", parsedIntent.dump(), intentResult->intentId);
                         } catch (const std::exception& e) {
-                            ERROR("Failed to check intent: {}", e.what());
+                            ERR("Failed to check intent: {}", e.what());
                         }
                     } else {
                         INFO("No intent is available.");
