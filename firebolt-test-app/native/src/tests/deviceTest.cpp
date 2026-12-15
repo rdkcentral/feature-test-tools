@@ -25,6 +25,8 @@
 
 #include <firebolt/firebolt.h>
 #include <iostream>
+#include <ctime>
+#include <string>
 
 using namespace Firebolt;
 using namespace Firebolt::Device;
@@ -176,15 +178,17 @@ void DeviceTest::runMethod(const std::string& method)
     }
     else if ("Device.setOsName" == method)
     {
-        auto r = IFireboltAccessor::Instance().DeviceInterface().setOsName("RDKE Linux");
+        // Make OS Name dynamic to test - append a timestamp
+        std::string dynamicOsName = "RDKE Linux - " + std::to_string(std::time(nullptr));
+        auto r = IFireboltAccessor::Instance().DeviceInterface().setOsName(dynamicOsName);
         if (checkResult(r, method))
         {
-            std::cout << "  setOsName succeeded." << std::endl;
+            std::cout << "  setOsName as '" << dynamicOsName << "' succeeded." << std::endl;
             // read back the value to confirm it was set correctly.
             auto r2 = IFireboltAccessor::Instance().DeviceInterface().osName();
             if (checkResult(r2, "Query Device.osName"))
             {
-                if ("RDKE Linux" == *r2)
+                if (dynamicOsName == *r2)
                 {
                     std::cout << "  osName: " << *r2 << std::endl;
                     reportStepCompletion();
@@ -288,6 +292,8 @@ void DeviceTest::runMethod(const std::string& method)
                             } else {
                                 reportStepCompletion();
                             }
+                        } else {
+                            reportEventValidationFailure("onNameChanged", "Device.name query failed.");
                         }
                     });
         if (checkResult(r, method))
