@@ -87,6 +87,8 @@
 #include <cerrno>
 #include <vector>
 
+using Json = nlohmann::json;
+
 #define ISATTY(fd) isatty(fd)
 #define STDIN_FD   fileno(stdin)
 
@@ -837,6 +839,18 @@ int main(void)
                         hasThunderAccess = PermissionTester::has_thunder_access(thunderClient);
                     }
                     INFO("Permissions: Internet = {}, Thunder = {}", hasInternetAccess, hasThunderAccess);
+
+                    auto intentResult = IFireboltAccessor::Instance().ActionsInterface().intent();
+                    if (intentResult) {
+                        try {
+                            Json parsedIntent = Json::parse(*intentResult);
+                            INFO("Available intent: {}", parsedIntent.dump());
+                        } catch (const std::exception& e) {
+                            ERROR("Failed to check intent: {}", e.what());
+                        }
+                    } else {
+                        INFO("No intent is available.");
+                    }
 
                     if (!ensureGlAppInitialized()) {
                         FATAL("Failed to initialize GL context.");
