@@ -1,4 +1,5 @@
 /*
+
  * If not stated otherwise in this file or this component's LICENSE file the
  * following copyright and licenses apply:
  *
@@ -97,7 +98,7 @@ void InstallMgrCtrl::handleStartInstallRequest()
     Exchange::IPackageInstaller::IKeyValueIterator *additionalMetadata = nullptr;
     Exchange::IPackageInstaller::FailReason failReason = Exchange::IPackageInstaller::FailReason::NONE;
     // IPackageInstaller methods can be called here using the collected information
-    result = instlCtl->Install(packageId, version, additionalMetadata, fileLocator, failReason);
+    result = instlCtl->Install(packageId, additionalMetadata, fileLocator, failReason);
     if (result == Core::ERROR_NONE)
     {
         std::cout << "Installation started successfully." << std::endl;
@@ -154,10 +155,9 @@ void InstallMgrCtrl::handlePackageInstallStateRequest()
 {
     assert(instlCtl != nullptr && "IPackageInstaller interface is not initialized.");
     std::string packageId = retrieveInputFromUser<std::string>("Enter the package Id to get install state: ", false, "");
-    std::string version = retrieveInputFromUser<std::string>("Enter the package version: ", false, "");
 
     Exchange::IPackageInstaller::InstallState installState;
-    uint32_t result = instlCtl->PackageState(packageId, version, installState);
+    uint32_t result = instlCtl->PackageState(packageId, installState);
 
     if (result == Core::ERROR_NONE)
     {
@@ -174,11 +174,10 @@ void InstallMgrCtrl::handlePackageMetadataRequest()
 {
     assert(instlCtl != nullptr && "IPackageInstaller interface is not initialized.");
     std::string packageId = retrieveInputFromUser<std::string>("Enter the package Id to get metadata: ", false, "");
-    std::string version = retrieveInputFromUser<std::string>("Enter the package version: ", false, "");
 
     std::string rtConfig;
 
-    uint32_t result = instlCtl->Config(packageId, version, rtConfig);
+    uint32_t result = instlCtl->Config(packageId, rtConfig);
 
     if (result == Core::ERROR_NONE)
     {
