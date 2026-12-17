@@ -72,8 +72,8 @@ void SpeechSynthesisTest::runMethod(const std::string& method)
         const std::string text = paramFromConsole("text", "Hello, testing the Speech Synthesis interface in carol voice with a volume near highest at a rate of half pace with medium pitch.");
         const std::string speech_lang = paramFromConsole("speech_lang", "en-US");
         const std::string speech_voice = paramFromConsole("speech_voice", "carol");
-        const std::string volumeStr = paramFromConsole("volume (0.0-1.0)", "0.9");
-        const double volume = parseDoubleOrDefault(volumeStr, 0.9, "volume");
+        const std::string volumeStr = paramFromConsole("volume (0.0-1.0)", "1.0");
+        const double volume = parseDoubleOrDefault(volumeStr, 1.0, "volume");
         const std::string rateStr = paramFromConsole("rate (0.0-10.0)", "6.0");
         const double rate = parseDoubleOrDefault(rateStr, 6.0, "rate");
         const std::string pitchStr = paramFromConsole("pitch (0-2)", "1.0");
