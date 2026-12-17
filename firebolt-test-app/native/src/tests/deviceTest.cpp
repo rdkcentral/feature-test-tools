@@ -302,6 +302,7 @@ void DeviceTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onNameChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onNameChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onNameChanged");
                                 reportStepCompletion();
                             }
                         } else {
@@ -379,8 +380,13 @@ void DeviceTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onHdrChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onHdrChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onHdrChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onHdrChanged", "Device.hdr query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -441,8 +447,15 @@ void DeviceTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onDolbyAtmosExperienceAvailableChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onDolbyAtmosExperienceAvailableChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onDolbyAtmosExperienceAvailableChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure(
+                                "onDolbyAtmosExperienceAvailableChanged",
+                                "dolbyAtmosExperienceAvailable query failed.");
                         }
                     });
         if (checkResult(r, method))

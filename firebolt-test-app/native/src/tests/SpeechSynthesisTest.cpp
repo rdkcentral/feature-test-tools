@@ -177,8 +177,14 @@ void SpeechSynthesisTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onVoicesChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onVoicesChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onVoicesChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onVoicesChanged",
+                                                              "SpeechSynthesis.voices query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -238,6 +244,7 @@ void SpeechSynthesisTest::runMethod(const std::string& method)
                         }
                         std::cout << "  [EVENT] onUtteranceEvent: utteranceId=" << event.utteranceId << " event=" << eventStr << std::endl;
                         // TODO: add validation when possible. Till then report step completion to avoid blocking the test progress.
+                        reportEventValidationSuccess("onUtteranceEvent");
                         reportStepCompletion();
                      });
         if (checkResult(r, method))

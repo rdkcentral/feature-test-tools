@@ -80,6 +80,7 @@ void DisplayTest::runMethod(const std::string& method)
                             }
                             else
                             {
+                                reportEventValidationSuccess("onConnectedChanged");
                                 reportStepCompletion();
                             }
                         }

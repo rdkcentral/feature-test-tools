@@ -188,6 +188,11 @@ public:
     /// Report a validation failure detected in event handlers or callbacks.
     /// This flags a failure and should advance progress to avoid stalling auto-run on mismatches.
     virtual void reportValidationFailure(const std::string& details) = 0;
+
+    virtual void beginReportTest(const std::string& testName) = 0;
+    virtual void endReportTest() = 0;
+    virtual void reportEventResult(const std::string& eventName, bool failed,
+                                   const std::string& details = {}) = 0;
 };
 
 /// Get the global test progress tracker instance (set by main application).
@@ -268,11 +273,27 @@ protected:
         }
     }
 
+    void reportEventValidationSuccess(const std::string& eventName) const
+    {
+        if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
+            tracker->reportEventResult(name_ + "." + eventName, false);
+        }
+    }
+
+    void reportEventValidationQueryFailure(const std::string& eventName,
+                                           const std::string& details) const
+    {
+        if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
+            tracker->reportEventResult(name_ + "." + eventName, true, details);
+        }
+    }
+
     /// Helper to report validation failures detected in event handlers or callbacks.
     /// Use this when an event handler detects a mismatch without incrementing progress.
     /// Example: event value doesn't match query response.
     void reportEventValidationFailure(const std::string& eventName, const std::string& details) const
     {
+        reportEventValidationQueryFailure(eventName, details);
         if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
             tracker->reportValidationFailure(name_ + "." + eventName + ": " + details);
         }

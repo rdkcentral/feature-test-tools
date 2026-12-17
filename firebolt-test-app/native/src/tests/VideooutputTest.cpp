@@ -267,8 +267,14 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onResolutionChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onResolutionChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onResolutionChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onResolutionChanged",
+                                                              "VideoOutput.resolution query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -341,8 +347,14 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onHdcpChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onHdcpChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onHdcpChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onHdcpChanged",
+                                                              "VideoOutput.hdcp query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -413,8 +425,14 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onCecStateChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onCecStateChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onCecStateChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onCecStateChanged",
+                                                              "VideoOutput.cecState query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -497,8 +515,14 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onRefreshRateChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onRefreshRateChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onRefreshRateChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onRefreshRateChanged",
+                                                              "VideoOutput.refreshRate query failed.");
                         }
                     });
         if (checkResult(r, method))

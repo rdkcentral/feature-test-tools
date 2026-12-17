@@ -91,6 +91,7 @@ void AudioTest::runMethod(const std::string& method)
                             }
                             else
                             {
+                                reportEventValidationSuccess("onVolumeChanged");
                                 reportStepCompletion();
                             }
                         }
@@ -152,6 +153,7 @@ void AudioTest::runMethod(const std::string& method)
                             }
                             else
                             {
+                                reportEventValidationSuccess("onMuteChanged");
                                 reportStepCompletion();
                             }
                         }

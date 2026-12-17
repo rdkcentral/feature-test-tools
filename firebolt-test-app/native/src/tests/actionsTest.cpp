@@ -236,8 +236,13 @@ void ActionsTest::runMethod(const std::string& method)
                                 reportEventValidationFailure(eventName,
                                                              "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess(eventName);
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure(eventName, "Actions.intent query failed.");
                         }
                     };
         };

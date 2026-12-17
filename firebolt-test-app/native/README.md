@@ -234,6 +234,29 @@ The app tests all accessible Firebolt modules supported by the runtime version. 
 | `TextToSpeech` | `speak`, `getSpeechState`, `listVoices`, `pause`, `resume`, `cancel`, `onSpeechStart`, `onSpeechPause`, `onSpeechResume`, `onWillSpeak`, `onSpeechComplete`, `onSpeechInterrupted`, `onNetworkError`, `onPlaybackError`, `unsubscribeAll` |
 | `VideoOutput` *v9+* | `resolution`, `hdcp`, `cecState`, `refreshRate`, `colorDepth`, `colorFormat`, `colorimetry`, `dynamicRange`, `quantizationRange`, `onResolutionChanged`, `onHdcpChanged`, `onCecStateChanged`, `onRefreshRateChanged`, `unsubscribeAll` |
 
+After auto mode and deferred cleanup complete, the app keeps the console report and writes a JSON artifact to `/tmp/firebolt-test-report.json`.
+
+Set `FIREBOLT_TEST_REPORT_PATH` to override the destination.
+
+#### Sample report format:
+
+```json
+{
+  "schema_version": "1.0.0",
+  "report_type": "firebolt-native-test-report",
+  "generated_at": "2026-12-17T12:00:00Z",
+  "application": { "name": "firebolt-test-app", "version": "2.0.abc123", "cpp_client_version": "0.8.0" },
+  "summary": { "total": 2, "passed": 1, "failed": 0, "skipped": 0, "not_tested": 1 },
+  "overall_status": "incomplete",
+  "results": [
+    { "module": "Audio", "name": "volume", "kind": "method", "status": "pass" },
+    { "module": "Audio", "name": "onVolumeChanged", "kind": "event", "status": "not_tested" }
+  ]
+}
+```
+
+Refer to [report-schema](report-schema.json) for format details.
+
 ### Disabled by design
 
 | Module | Status | Reason |

@@ -144,8 +144,14 @@ void LocalizationTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onCountryChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onCountryChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onCountryChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onCountryChanged",
+                                                              "Localization.country query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -217,8 +223,14 @@ void LocalizationTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onPreferredAudioLanguagesChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onPreferredAudioLanguagesChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onPreferredAudioLanguagesChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onPreferredAudioLanguagesChanged",
+                                                              "preferredAudioLanguages query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -278,8 +290,14 @@ void LocalizationTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onPresentationLanguageChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onPresentationLanguageChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onPresentationLanguageChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onPresentationLanguageChanged",
+                                                              "presentationLanguage query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -339,8 +357,14 @@ void LocalizationTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onTimeZoneChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onTimeZoneChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onTimeZoneChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onTimeZoneChanged",
+                                                              "Localization.timeZone query failed.");
                         }
                     });
         if (checkResult(r, method))
