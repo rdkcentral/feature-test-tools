@@ -222,6 +222,12 @@ private:
     }
 
 public:
+    void addDisplayStatus(const std::string& status)
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        appendDisplayStatus(status);
+    }
+
     /**
      * Sets the total number of steps for progress tracking.
      * Resets the current count and percentage to zero.
@@ -876,7 +882,7 @@ static void runAutoModeDeferredUnsubscribeCleanup(std::vector<std::unique_ptr<Te
     }
     autoDeferredCleanupDone = true;
 
-    appendDisplayStatus("Finished, press EXIT trigger key to End.");
+    progressController.addDisplayStatus("Finished, press EXIT trigger key to End.");
 }
 
 /**
@@ -892,7 +898,7 @@ static void runAutoMode(std::vector<std::unique_ptr<TestModuleBase>>& modules,
                         ThunderWSJRPC& thunderClient,
                         std::atomic<bool>& exitRequested)
 {
-    appendDisplayStatus("Starting Module based tests.");
+    progressController.addDisplayStatus("Starting Module based tests.");
     const auto isDeferredCleanupMethod = [](const std::string& methodName) {
         static constexpr const char* kUnsubscribeSuffix = ".unsubscribe";
         static constexpr const char* kUnsubscribeAllSuffix = ".unsubscribeAll";
@@ -964,7 +970,7 @@ static void runAutoMode(std::vector<std::unique_ptr<TestModuleBase>>& modules,
         INFO("Detected device profile from PROFILE: {}, isStb={}",
              deviceProfileToString(profile), isStb);
         INFO("Starting Thunder tests with URI: {}", thunderClient.get_uri());
-        appendDisplayStatus("Starting Thunder based tests.");
+        progressController.addDisplayStatus("Starting Thunder based tests.");
         std::this_thread::sleep_for(std::chrono::seconds(5));
         thunderClient.start_thunder_tests(exitRequested, isStb);
     } else if (!interrupted) {
