@@ -65,7 +65,6 @@ void PkgMgrControl::handleLockPackageRequest()
     using ILockIterator = Exchange::IPackageHandler::ILockIterator;
 
     std::string packageId = retrieveInputFromUser<std::string>("Enter package Id to lock: ", false, "");
-    std::string version = retrieveInputFromUser<std::string>("Enter package version to lock: ", false, "");
     int lockReason = retrieveInputFromUser<int>("Enter lock reason: (SYSTEM_APP 0, LAUNCH (Default) 1) ", true, 1);
 
     uint32_t lockId;
@@ -73,7 +72,7 @@ void PkgMgrControl::handleLockPackageRequest()
     std::string rtConfig;
     ILockIterator *lockIterator = nullptr;
 
-    uint32_t result = pkgCtrl->Lock(packageId, version, static_cast<Exchange::IPackageHandler::LockReason>(lockReason), lockId, unpackedPath, rtConfig, lockIterator);
+    uint32_t result = pkgCtrl->Lock(packageId, static_cast<Exchange::IPackageHandler::LockReason>(lockReason), lockId, unpackedPath, rtConfig, lockIterator);
 
     if (result == Core::ERROR_NONE)
     {
@@ -95,9 +94,8 @@ void PkgMgrControl::handleUnlockPackageRequest()
 {
     assert(pkgCtrl != nullptr && "IPackageHandler interface is not initialized.");
     std::string packageId = retrieveInputFromUser<std::string>("Enter package Id to unlock: ", false, "");
-    std::string version = retrieveInputFromUser<std::string>("Enter package version to unlock: ", false, "");
 
-    uint32_t result = pkgCtrl->Unlock(packageId, version);
+    uint32_t result = pkgCtrl->Unlock(packageId);
 
     if (result == Core::ERROR_NONE)
     {
@@ -113,14 +111,13 @@ void PkgMgrControl::handleGetLockInfoRequest()
 {
     assert(pkgCtrl != nullptr && "IPackageHandler interface is not initialized.");
     std::string packageId = retrieveInputFromUser<std::string>("Enter package Id to get lock info: ", false, "");
-    std::string version = retrieveInputFromUser<std::string>("Enter package version to get lock info: ", false, "");
 
     std::string unpackedPath;
     std::string rtConfig;
     std::string gatewayMetadataPath;
     bool locked;
 
-    uint32_t result = pkgCtrl->GetLockedInfo(packageId, version, unpackedPath, rtConfig, gatewayMetadataPath, locked);
+    uint32_t result = pkgCtrl->GetLockedInfo(packageId, unpackedPath, rtConfig, gatewayMetadataPath, locked);
 
     if (result == Core::ERROR_NONE)
     {
