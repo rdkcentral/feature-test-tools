@@ -29,11 +29,12 @@
 class AudioTest : public TestModuleBase
 {
 public:
-    AudioTest();
+    explicit AudioTest(DeviceProfile profile = DeviceProfile::Unknown);
     ~AudioTest() override = default;
     void runMethod(const std::string& method) override;
 
 private:
+    DeviceProfile profile_;
     Firebolt::SubscriptionId onVolumeChangedSubId_{ 0 };
     Firebolt::SubscriptionId onMuteChangedSubId_{ 0 };
 };

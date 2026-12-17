@@ -28,8 +28,8 @@
 
 using namespace Firebolt;
 
-AudioTest::AudioTest()
-    : TestModuleBase("Audio")
+AudioTest::AudioTest(DeviceProfile profile)
+    : TestModuleBase("Audio"), profile_(profile)
 {
     methods_.push_back("Audio.onVolumeChanged.subscribe");
     methods_.push_back("Audio.onVolumeChanged.unsubscribe");
@@ -50,7 +50,21 @@ void AudioTest::runMethod(const std::string& method)
         if (checkResult(r, method))
         {
             std::cout << "  volume: " << *r << std::endl;
-            reportStepCompletion();
+            if (isExternalDisplayProfile(profile_))
+            {
+                std::cout << "  [ERROR] Audio.volume unexpectedly succeeded for profile "
+                          << deviceProfileToString(profile_) << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
+        }
+        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            reportStepSkip("Wrong device class (-50120)");
+            reportEventSkip("onVolumeChanged", "Wrong device class (-50120)");
         }
         else
         {
@@ -63,7 +77,21 @@ void AudioTest::runMethod(const std::string& method)
         if (checkResult(r, method))
         {
             std::cout << "  mute: " << std::boolalpha << *r << std::endl;
-            reportStepCompletion();
+            if (isExternalDisplayProfile(profile_))
+            {
+                std::cout << "  [ERROR] Audio.mute unexpectedly succeeded for profile "
+                          << deviceProfileToString(profile_) << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
+        }
+        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            reportStepSkip("Wrong device class (-50120)");
+            reportEventSkip("onMuteChanged", "Wrong device class (-50120)");
         }
         else
         {
@@ -104,7 +132,19 @@ void AudioTest::runMethod(const std::string& method)
         {
             onVolumeChangedSubId_ = *r;
             std::cout << "  Subscribed. Subscription ID: " << onVolumeChangedSubId_ << std::endl;
-            reportStepCompletion();
+            if (isExternalDisplayProfile(profile_))
+            {
+                reportEventSkip("onVolumeChanged", "Wrong device class (-50120) expected");
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
+        }
+        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            reportStepSkip("Wrong device class (-50120)");
         }
         else
         {
@@ -166,7 +206,19 @@ void AudioTest::runMethod(const std::string& method)
         {
             onMuteChangedSubId_ = *r;
             std::cout << "  Subscribed. Subscription ID: " << onMuteChangedSubId_ << std::endl;
-            reportStepCompletion();
+            if (isExternalDisplayProfile(profile_))
+            {
+                reportEventSkip("onMuteChanged", "Wrong device class (-50120) expected");
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
+        }
+        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            reportStepSkip("Wrong device class (-50120)");
         }
         else
         {

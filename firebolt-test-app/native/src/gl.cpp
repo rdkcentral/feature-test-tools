@@ -167,7 +167,7 @@ struct AppContext {
     std::atomic<uint32_t> current_utf32{ 0 };
     std::atomic<float> progress_percentage{0.0f};
     std::atomic<int> progress_color{ static_cast<int>(ProgressBarPalette::VibrantLime) };
-    static constexpr size_t max_status_lines = 9;
+    static constexpr size_t max_status_lines = 14;
     std::mutex status_mutex;
     std::deque<std::string> status_lines;
 
@@ -462,28 +462,11 @@ bool init_gles_pipeline(AppContext* app)
         "       if (uv.x < split_x + 4.0) {\n"
         "           finalColor = vec3(0.12, 0.16, 0.26);\n"
         "       }\n"
-        "       // Establish display boundaries matching Cairo padding limits\n"
-        "       float right_width = u_resolution.x - split_x;\n"
-        "       float box_size = min(520.0, max(100.0, right_width - 24.0));\n"
-        "       vec2 box_center = vec2(split_x + right_width * 0.5, u_resolution.y * 0.5);\n"
-        "       // Repositioned central box bounds slightly higher to allow room for the progress bar\n"
-        "       vec2 box_min = box_center - vec2(box_size * 0.5, box_size * 0.5 + 40.0);\n"
-        "       vec2 box_max = box_center + vec2(box_size * 0.5, box_size * 0.5 - 40.0);\n"
-        "       // Structural container filling pass loops\n"
-        "       if (uv.x > box_min.x && uv.x < box_max.x && uv.y > box_min.y && uv.y < box_max.y) {\n"
-        "           finalColor = vec3(0.11, 0.14, 0.24);\n"
-        "           // Generate 6px Cyan Highlight stroke borders\n"
-        "           if (uv.x < box_min.x + 6.0 || uv.x > box_max.x - 6.0 ||\n"
-        "               uv.y < box_min.y + 6.0 || uv.y > box_max.y - 6.0) {\n"
-        "               finalColor = vec3(0.0, 0.70, 0.95);\n"
-        "           }\n"
-        "       }\n"
         "       // Hardware accelerated progress bar rendering logic\n"
-        "       // Align layout positions dynamically under the primary container box\n"
-        "       float bar_y_top = box_max.y + 50.0;\n"
-        "       float bar_y_bottom = bar_y_top + 32.0;\n" // 32px bar thickness height
-        "       float bar_left = box_min.x;\n"
-        "       float bar_right = box_max.x;\n"
+        "       float bar_y_top = u_resolution.y - 270.0;\n"
+        "       float bar_y_bottom = bar_y_top + 32.0;\n"
+        "       float bar_left = split_x + 24.0;\n"
+        "       float bar_right = u_resolution.x - 24.0;\n"
         "       float bar_total_width = bar_right - bar_left;\n"
         "       if (uv.x > bar_left && uv.x < bar_right && uv.y > bar_y_top && uv.y < bar_y_bottom) {\n"
         "           finalColor = vec3(0.11, 0.14, 0.24); // Inner background track clear color\n"
@@ -949,23 +932,21 @@ static bool present_prepared_frame(AppContext* app, const PreparedFrame& frame, 
         // Shift calculations to match the new 65% split position layout
         double split_ratio = 0.65;
         double split_x = frame.width * split_ratio;
-        double right_width = frame.width - split_x;
 
-        const float titleX = static_cast<float>(split_x + (right_width * 0.5f) - 95.0f);
-        draw_gpu_text_string(app, "TEST STATUS", titleX,
-                             static_cast<float>(frame.height * 0.34f),
-                             0.65f, 1.0f, 1.0f, 1.0f);
+        const float statusX = static_cast<float>(split_x + 28.0f);
+        draw_gpu_text_string(app, "TEST STATUS", statusX,
+                             static_cast<float>(frame.height * 0.06f),
+                             0.55f, 1.0f, 1.0f, 1.0f);
 
         std::deque<std::string> statusLines;
         {
             std::lock_guard<std::mutex> lock(app->status_mutex);
             statusLines = app->status_lines;
         }
-        constexpr float firstLineY = 0.40f;
-        constexpr float lineHeight = 38.0f;
-        constexpr float statusScale = 0.32f;
-        constexpr size_t maxStatusCharacters = 58;
-        const float statusX = static_cast<float>(split_x + 28.0f);
+        constexpr float firstLineY = 0.14f;
+        constexpr float lineHeight = 44.0f;
+        constexpr float statusScale = 0.30f;
+        constexpr size_t maxStatusCharacters = 72;
         for (size_t index = 0; index < statusLines.size(); ++index)
         {
             std::string status = statusLines[index];

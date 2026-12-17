@@ -28,10 +28,12 @@
 class DisplayTest : public TestModuleBase
 {
 public:
-    explicit DisplayTest(fireboltVersion version = FIREBOLT_VERSION_ALL);
+    explicit DisplayTest(fireboltVersion version = FIREBOLT_VERSION_ALL,
+                         DeviceProfile profile = DeviceProfile::Unknown);
     ~DisplayTest() override = default;
     void runMethod(const std::string& method) override;
 
 private:
+    DeviceProfile profile_;
     Firebolt::SubscriptionId onConnectedChangedSubId_{ 0 };
 };

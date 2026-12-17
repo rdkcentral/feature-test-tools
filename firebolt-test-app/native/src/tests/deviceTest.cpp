@@ -31,8 +31,8 @@
 using namespace Firebolt;
 using namespace Firebolt::Device;
 
-DeviceTest::DeviceTest(fireboltVersion version)
-    : TestModuleBase("Device")
+DeviceTest::DeviceTest(fireboltVersion version, DeviceProfile profile)
+    : TestModuleBase("Device"), profile_(profile)
 {
     // Keep the event subscriptions at the top of the list so that they are run first in auto mode.
     // Auto mode will only execute the unsubscribe when teardown is triggered.
@@ -95,7 +95,20 @@ void DeviceTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  deviceClass: " << classStr << std::endl;
-            reportStepCompletion();
+            const bool profileMismatch =
+                (profile_ == DeviceProfile::Stb && *r != Firebolt::Device::DeviceClass::STB) ||
+                (profile_ == DeviceProfile::Ott && *r != Firebolt::Device::DeviceClass::OTT) ||
+                (profile_ == DeviceProfile::Tv && *r != Firebolt::Device::DeviceClass::TV);
+            if (profileMismatch)
+            {
+                std::cout << "  [ERROR] Device.deviceClass does not match PROFILE="
+                          << deviceProfileToString(profile_) << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -147,7 +160,19 @@ void DeviceTest::runMethod(const std::string& method)
                       << ", HDR10+: " << r->hdr10Plus
                       << ", DolbyVision: " << r->dolbyVision
                       << ", HLG: " << r->hlg << std::endl;
-            reportStepCompletion();
+            auto connected = IFireboltAccessor::Instance().DisplayInterface().connected();
+            const bool invalidDisconnectedFallback =
+                isExternalDisplayProfile(profile_) && connected && !*connected &&
+                (r->hdr10 || r->hdr10Plus || r->dolbyVision || r->hlg);
+            if (invalidDisconnectedFallback)
+            {
+                std::cout << "  [ERROR] Disconnected external display must report no HDR formats." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -372,6 +397,10 @@ void DeviceTest::runMethod(const std::string& method)
                                       << ", DolbyVision: " << r2->dolbyVision
                                       << ", HLG: " << r2->hlg
                                       << std::endl;
+                            auto connected = IFireboltAccessor::Instance().DisplayInterface().connected();
+                            const bool invalidDisconnectedFallback =
+                                isExternalDisplayProfile(profile_) && connected && !*connected &&
+                                (fmt.hdr10 || fmt.hdr10Plus || fmt.dolbyVision || fmt.hlg);
                             if (fmt.hdr10 != r2->hdr10 ||
                                 fmt.hdr10Plus != r2->hdr10Plus ||
                                 fmt.dolbyVision != r2->dolbyVision ||
@@ -379,7 +408,13 @@ void DeviceTest::runMethod(const std::string& method)
                             {
                                 std::cout << "  [ERROR] onHdrChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onHdrChanged", "Mismatch event payload != query response.");
-                            } else {
+                            }
+                            else if (invalidDisconnectedFallback)
+                            {
+                                reportEventValidationFailure("onHdrChanged",
+                                                             "Disconnected external display reported HDR formats.");
+                            }
+                            else {
                                 reportEventValidationSuccess("onHdrChanged");
                                 reportStepCompletion();
                             }

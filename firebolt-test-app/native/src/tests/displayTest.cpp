@@ -25,11 +25,12 @@
 
 #include <firebolt/firebolt.h>
 #include <iostream>
+#include <optional>
 
 using namespace Firebolt;
 
-DisplayTest::DisplayTest(fireboltVersion version)
-    : TestModuleBase("Display")
+DisplayTest::DisplayTest(fireboltVersion version, DeviceProfile profile)
+    : TestModuleBase("Display"), profile_(profile)
 {
     if (version >= FIREBOLT_VERSION_9)
     {
@@ -47,13 +48,30 @@ void DisplayTest::runMethod(const std::string& method)
 {
     std::cout << "[Display] Running: " << method << std::endl;
 
+    auto isDisplayConnected = []() -> std::optional<bool> {
+        auto connected = IFireboltAccessor::Instance().DisplayInterface().connected();
+        if (!connected)
+        {
+            return std::nullopt;
+        }
+        return *connected;
+    };
+
     if ("Display.connected" == method)
     {
         auto r = IFireboltAccessor::Instance().DisplayInterface().connected();
         if (checkResult(r, method))
         {
             std::cout << "  connected: " << std::boolalpha << *r << std::endl;
-            reportStepCompletion();
+            if (profile_ == DeviceProfile::Tv && !*r)
+            {
+                std::cout << "  [ERROR] TV profile must report Display.connected=true." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             reportStepCompletion(true);
         }
@@ -73,7 +91,12 @@ void DisplayTest::runMethod(const std::string& method)
                         auto r2 = IFireboltAccessor::Instance().DisplayInterface().connected();
                         if (checkResult(r2, "Query Display.connected"))
                         {
-                            if (connected != *r2)
+                            if (profile_ == DeviceProfile::Tv && !connected)
+                            {
+                                reportEventValidationFailure("onConnectedChanged",
+                                                             "TV profile must report connected=true.");
+                            }
+                            else if (connected != *r2)
                             {
                                 reportEventValidationFailure("onConnectedChanged",
                                                              "Mismatch event payload != query response.");
@@ -137,7 +160,18 @@ void DisplayTest::runMethod(const std::string& method)
         if (checkResult(r, method))
         {
             std::cout << "  size (mm): " << r->width << "x" << r->height << std::endl;
-            reportStepCompletion();
+            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            const bool invalid = (profile_ == DeviceProfile::Ott && (r->width != 0 || r->height != 0)) ||
+                                 (connected.has_value() && !*connected && (r->width != 0 || r->height != 0));
+            if (invalid)
+            {
+                std::cout << "  [ERROR] Display.size must be 0x0 for OTT/disconnected external display." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -149,7 +183,16 @@ void DisplayTest::runMethod(const std::string& method)
         if (checkResult(r, method))
         {
             std::cout << "  EDID: " << *r << std::endl;
-            reportStepCompletion();
+            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            if (connected.has_value() && !*connected && !r->empty())
+            {
+                std::cout << "  [ERROR] Disconnected external display must report empty EDID." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -162,7 +205,16 @@ void DisplayTest::runMethod(const std::string& method)
         {
             std::cout << "  maxResolution: "
                       << r->width << "x" << r->height << std::endl;
-            reportStepCompletion();
+            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            if (connected.has_value() && !*connected && (r->width != 0 || r->height != 0))
+            {
+                std::cout << "  [ERROR] Disconnected external display must report maxResolution=0x0." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);

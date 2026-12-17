@@ -200,7 +200,7 @@ void ActionsTest::runMethod(const std::string& method)
             return;
         }
 
-        const std::string eventName = useChangedAlias ? "Actions.onIntentChanged" : "Actions.onIntent";
+        const std::string eventName = useChangedAlias ? "onIntentChanged" : "onIntent";
         auto makeCallback = [this, eventName]() {
             return [this, eventName](const Intent& intent) {
                         Json eventResponse;

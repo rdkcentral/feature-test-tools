@@ -257,6 +257,10 @@ Set `FIREBOLT_TEST_REPORT_PATH` to override the destination.
 
 Refer to [report-schema](report-schema.json) for format details.
 
+### Device-profile validation
+
+Set `PROFILE` to `STB`, `OTT`, or `TV` in `env` to fine-tune the test results which are deviceClass dependent.
+
 ### Disabled by design
 
 | Module | Status | Reason |
