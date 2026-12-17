@@ -236,7 +236,7 @@ public:
     void start_thunder_tests(std::atomic<bool>& exitRequested, bool isStb) {
         const auto genericTestCalls = make_call_array(
             CallEntry{ "org.rdk.System.setTerritory",   { {"territory", "USA"}, {"region", "US-NY"} } },
-            CallEntry{ "org.rdk.System.setTimeZoneDST", { {"timeZone", "America/North_Dakota"}, {"accuracy", "INITIAL"} } },
+            CallEntry{ "org.rdk.System.setTimeZoneDST", { {"timeZone", "America/Chicago"}, {"accuracy", "INITIAL"} } },
             CallEntry{ "org.rdk.System.setTimeZoneDST", { {"timeZone", "America/New_York"}, {"accuracy", "INITIAL"} } },
             CallEntry{ "org.rdk.System.setFriendlyName", { {"friendlyName", "FriendlyName1"}, {"accuracy", "INITIAL"} } },
             CallEntry{ "org.rdk.System.setFriendlyName", { {"friendlyName", "FriendlyName2"}, {"accuracy", "INITIAL"} } },
