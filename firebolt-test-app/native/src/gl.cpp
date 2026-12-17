@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <mutex>
 #include <sstream>
@@ -167,6 +168,9 @@ struct AppContext {
     std::atomic<uint32_t> current_utf32{ 0 };
     std::atomic<float> progress_percentage{0.0f};
     std::atomic<int> progress_color{ static_cast<int>(ProgressBarPalette::VibrantLime) };
+    static constexpr size_t max_status_lines = 9;
+    std::mutex status_mutex;
+    std::deque<std::string> status_lines;
 
     int wakeEventFd = -1;
     int waylandFd = -1;
@@ -986,15 +990,54 @@ static bool present_prepared_frame(AppContext* app, const PreparedFrame& frame, 
         double split_x = frame.width * split_ratio;
         double right_width = frame.width - split_x;
 
-        // Repositioned: Recalculate alignments inside the narrower right quadrant width
-        float label_x = static_cast<float>(split_x + (right_width * 0.5f) - 135.0f);
-        float code_x  = static_cast<float>(split_x + (right_width * 0.5f) - 50.0f);
+        const float titleX = static_cast<float>(split_x + (right_width * 0.5f) - 95.0f);
+        draw_gpu_text_string(app, "TEST STATUS", titleX,
+                             static_cast<float>(frame.height * 0.34f),
+                             0.65f, 1.0f, 1.0f, 1.0f);
 
-        // Shift text placement slightly higher to match the repositioned container box center
-        draw_gpu_text_string(app, "LAST KEYCODE", label_x, static_cast<float>(frame.height * 0.36f), 0.65f, 1.0f, 1.0f, 1.0f);
-
-        std::string code_str = format_key_display(frame.keycode, frame.utf32);
-        draw_gpu_text_string(app, code_str, code_x, static_cast<float>(frame.height * 0.51f), 1.2f, 0.0f, 0.70f, 0.95f);
+        std::deque<std::string> statusLines;
+        {
+            std::lock_guard<std::mutex> lock(app->status_mutex);
+            statusLines = app->status_lines;
+        }
+        constexpr float firstLineY = 0.40f;
+        constexpr float lineHeight = 38.0f;
+        constexpr float statusScale = 0.32f;
+        constexpr size_t maxStatusCharacters = 58;
+        const float statusX = static_cast<float>(split_x + 28.0f);
+        for (size_t index = 0; index < statusLines.size(); ++index)
+        {
+            std::string status = statusLines[index];
+            if (status.size() > maxStatusCharacters)
+            {
+                status.resize(maxStatusCharacters - 3);
+                status += "...";
+            }
+            float red = 0.0f;
+            float green = 0.70f;
+            float blue = 0.95f;
+            if (status.rfind("PASS ", 0) == 0)
+            {
+                red = 0.157f;
+                green = 0.929f;
+                blue = 0.129f;
+            }
+            else if (status.rfind("FAIL ", 0) == 0)
+            {
+                red = 0.95f;
+                green = 0.20f;
+                blue = 0.20f;
+            }
+            draw_gpu_text_string(app,
+                                 status,
+                                 statusX,
+                                 static_cast<float>(frame.height * firstLineY) +
+                                     static_cast<float>(index) * lineHeight,
+                                 statusScale,
+                                 red,
+                                 green,
+                                 blue);
+        }
 
         glDisable(GL_BLEND);
     }
@@ -1717,6 +1760,20 @@ void GlApp::updateProgress(float percentage, bool changeColor)
     if (changeColor) {
         m_ctx->progress_color.store(static_cast<int>(ProgressBarPalette::ElectricRed),
                                     std::memory_order_release);
+    }
+    signal_run_loop(m_ctx);
+}
+
+void GlApp::updateStatuses(const std::vector<std::string>& statuses)
+{
+    if (!m_ctx) return;
+    {
+        std::lock_guard<std::mutex> lock(m_ctx->status_mutex);
+        m_ctx->status_lines.clear();
+        const auto first = statuses.size() > AppContext::max_status_lines
+                               ? statuses.end() - static_cast<std::ptrdiff_t>(AppContext::max_status_lines)
+                               : statuses.begin();
+        m_ctx->status_lines.assign(first, statuses.end());
     }
     signal_run_loop(m_ctx);
 }

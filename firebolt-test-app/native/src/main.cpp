@@ -138,8 +138,20 @@ private:
     bool shutdownSignaled = false;
     bool failDetected = false;
     std::string activeReportTest_;
+    std::deque<std::string> displayStatuses_;
     std::vector<std::string> validationFailures_;  // Track event validation failures
     std::vector<ReportEntry> reportEntries_;
+
+    void appendDisplayStatus(const std::string& status)
+    {
+        displayStatuses_.push_back(status);
+        if (displayStatuses_.size() > 9)
+        {
+            displayStatuses_.pop_front();
+        }
+        hasChanged = true;
+        cv.notify_one();
+    }
 
     void updateReportResult(const std::string& testName, bool failed,
                             const std::string& details = {})
@@ -302,6 +314,7 @@ public:
             if (!activeReportTest_.empty())
             {
                 updateReportResult(activeReportTest_, failDetected);
+                appendDisplayStatus(std::string(failDetected ? "FAIL " : "PASS ") + activeReportTest_);
             }
         }
         increment_progress(failDetected);
@@ -327,6 +340,7 @@ public:
     {
         std::lock_guard<std::mutex> lock(mtx);
         activeReportTest_ = testName;
+        appendDisplayStatus("RUNNING " + testName);
         auto it = std::find_if(reportEntries_.begin(), reportEntries_.end(),
                                [&testName](const ReportEntry& entry) { return entry.name == testName; });
         if (it != reportEntries_.end())
@@ -346,6 +360,13 @@ public:
     {
         std::lock_guard<std::mutex> lock(mtx);
         updateReportResult(eventName, failed, details);
+        appendDisplayStatus(std::string(failed ? "FAIL " : "PASS ") + eventName);
+    }
+
+    std::vector<std::string> displayStatuses() const
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        return {displayStatuses_.begin(), displayStatuses_.end()};
     }
 
     void registerReportTest(const std::string& testName, bool isEvent = false)
@@ -1033,6 +1054,7 @@ int main(void)
                         // do not call updateProgress() if progressPercentage is -1.0f, which indicates shutdown.
                         if (0.0f <= progressPercentage) {
                             app->updateProgress(progressPercentage, failDetected);
+                            app->updateStatuses(PC.displayStatuses());
                         }
                     }
                 }
