@@ -55,18 +55,20 @@ VideoOutputTest::VideoOutputTest(fireboltVersion /* version */, DeviceProfile pr
     methods_.push_back("VideoOutput.quantizationRange");
 }
 
+static bool queryDisplayConnected(bool& connected)
+{
+    const auto result = IFireboltAccessor::Instance().DisplayInterface().connected();
+    if (!result)
+    {
+        return false;
+    }
+    connected = *result;
+    return true;
+}
+
 void VideoOutputTest::runMethod(const std::string& method)
 {
     std::cout << "[VideoOutput] Running: " << method << std::endl;
-
-    auto isDisplayConnected = []() -> std::optional<bool> {
-        auto connected = IFireboltAccessor::Instance().DisplayInterface().connected();
-        if (!connected)
-        {
-            return std::nullopt;
-        }
-        return *connected;
-    };
 
     if ("VideoOutput.resolution" == method)
     {
@@ -74,9 +76,10 @@ void VideoOutputTest::runMethod(const std::string& method)
         if (checkResult(r, method))
         {
             std::cout << "  resolution: " << r->width << "x" << r->height << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && (r->width == 0 || r->height == 0)) ||
-                                 (connected.has_value() && !*connected && (r->width != 0 || r->height != 0));
+                                 (connectedKnown && !connected && (r->width != 0 || r->height != 0));
             if (invalid)
             {
                 std::cout << "  [ERROR] resolution violates PROFILE="
@@ -107,10 +110,11 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  hdcp: " << hdcpStr << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && *r != HdcpState::Direct) ||
                                  (isExternalDisplayProfile(profile_) && *r == HdcpState::Direct) ||
-                                 (connected.has_value() && !*connected && *r != HdcpState::None);
+                                 (connectedKnown && !connected && *r != HdcpState::None);
             if (invalid)
             {
                 std::cout << "  [ERROR] hdcp violates PROFILE=" << deviceProfileToString(profile_)
@@ -179,10 +183,11 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  refreshRate: " << rateStr << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && *r == RefreshRateValue::R0) ||
-                                 (connected.has_value() && ((*connected && *r == RefreshRateValue::R0) ||
-                                                            (!*connected && *r != RefreshRateValue::R0)));
+                                 (connectedKnown && ((connected && *r == RefreshRateValue::R0) ||
+                                                     (!connected && *r != RefreshRateValue::R0)));
             if (invalid)
             {
                 std::cout << "  [ERROR] refreshRate violates PROFILE=" << deviceProfileToString(profile_)
@@ -213,10 +218,11 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  colorDepth: " << depthStr << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && *r == ColorDepthValue::D0) ||
-                                 (connected.has_value() && ((*connected && *r == ColorDepthValue::D0) ||
-                                                            (!*connected && *r != ColorDepthValue::D0)));
+                                 (connectedKnown && ((connected && *r == ColorDepthValue::D0) ||
+                                                     (!connected && *r != ColorDepthValue::D0)));
             reportStepCompletion(invalid);
             if (invalid)
             {
@@ -244,10 +250,11 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  colorFormat: " << formatStr << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && *r == ColorFormatValue::None) ||
-                                 (connected.has_value() && ((*connected && *r == ColorFormatValue::None) ||
-                                                            (!*connected && *r != ColorFormatValue::None)));
+                                 (connectedKnown && ((connected && *r == ColorFormatValue::None) ||
+                                                     (!connected && *r != ColorFormatValue::None)));
             reportStepCompletion(invalid);
             if (invalid)
             {
@@ -275,10 +282,11 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  colorimetry: " << colorStr << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && *r == OutputColorimetry::None) ||
-                                 (connected.has_value() && ((*connected && *r == OutputColorimetry::None) ||
-                                                            (!*connected && *r != OutputColorimetry::None)));
+                                 (connectedKnown && ((connected && *r == OutputColorimetry::None) ||
+                                                     (!connected && *r != OutputColorimetry::None)));
             reportStepCompletion(invalid);
             if (invalid)
             {
@@ -307,10 +315,11 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  dynamicRange: " << rangeStr << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && *r == DynamicRangeValue::None) ||
-                                 (connected.has_value() && ((*connected && *r == DynamicRangeValue::None) ||
-                                                            (!*connected && *r != DynamicRangeValue::None)));
+                                 (connectedKnown && ((connected && *r == DynamicRangeValue::None) ||
+                                                     (!connected && *r != DynamicRangeValue::None)));
             reportStepCompletion(invalid);
             if (invalid)
             {
@@ -336,10 +345,11 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  quantizationRange: " << quantStr << std::endl;
-            const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
             const bool invalid = (profile_ == DeviceProfile::Tv && *r == QuantizationRangeValue::None) ||
-                                 (connected.has_value() && ((*connected && *r == QuantizationRangeValue::None) ||
-                                                            (!*connected && *r != QuantizationRangeValue::None)));
+                                 (connectedKnown && ((connected && *r == QuantizationRangeValue::None) ||
+                                                     (!connected && *r != QuantizationRangeValue::None)));
             reportStepCompletion(invalid);
             if (invalid)
             {
@@ -368,10 +378,12 @@ void VideoOutputTest::runMethod(const std::string& method)
                         if (checkResult(r2, "Query VideoOutput.resolution"))
                         {
                             std::cout << "  Query resolution: " << r2->width << "x" << r2->height << std::endl;
-                            auto connected = IFireboltAccessor::Instance().DisplayInterface().connected();
+                            bool connected = false;
+                            const bool connectedKnown = isExternalDisplayProfile(profile_) &&
+                                                        queryDisplayConnected(connected);
                             const bool invalidProfileValue =
                                 (profile_ == DeviceProfile::Tv && (res.width == 0 || res.height == 0)) ||
-                                (isExternalDisplayProfile(profile_) && connected && !*connected &&
+                                (connectedKnown && !connected &&
                                  (res.width != 0 || res.height != 0));
                             if (res.width != r2->width || res.height != r2->height)
                             {
@@ -459,12 +471,13 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 default: break;
                             }
                             std::cout << "  Query hdcp: " << hdcpStr2 << std::endl;
-                            auto connected = IFireboltAccessor::Instance().DisplayInterface().connected();
+                            bool connected = false;
+                            const bool connectedKnown = isExternalDisplayProfile(profile_) &&
+                                                        queryDisplayConnected(connected);
                             const bool invalidProfileValue =
                                 (profile_ == DeviceProfile::Tv && hdcp != HdcpState::Direct) ||
                                 (isExternalDisplayProfile(profile_) && hdcp == HdcpState::Direct) ||
-                                (isExternalDisplayProfile(profile_) && connected && !*connected &&
-                                 hdcp != HdcpState::None);
+                                (connectedKnown && !connected && hdcp != HdcpState::None);
                             if (hdcp != *r2)
                             {
                                 std::cout << "  [ERROR] onHdcpChanged event value does not match query response." << std::endl;
@@ -658,12 +671,14 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 default: break;
                             }
                             std::cout << "  Query refreshRate: " << rateStr2 << std::endl;
-                            auto connected = IFireboltAccessor::Instance().DisplayInterface().connected();
+                            bool connected = false;
+                            const bool connectedKnown = isExternalDisplayProfile(profile_) &&
+                                                        queryDisplayConnected(connected);
                             const bool invalidProfileValue =
                                 (profile_ == DeviceProfile::Tv && rate == RefreshRateValue::R0) ||
-                                (isExternalDisplayProfile(profile_) && connected &&
-                                 ((*connected && rate == RefreshRateValue::R0) ||
-                                  (!*connected && rate != RefreshRateValue::R0)));
+                                (connectedKnown &&
+                                 ((connected && rate == RefreshRateValue::R0) ||
+                                  (!connected && rate != RefreshRateValue::R0)));
                             if (rate != *r2)
                             {
                                 std::cout << "  [ERROR] onRefreshRateChanged event value does not match query response." << std::endl;
