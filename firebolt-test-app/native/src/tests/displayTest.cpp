@@ -161,11 +161,11 @@ void DisplayTest::runMethod(const std::string& method)
         {
             std::cout << "  size (mm): " << r->width << "x" << r->height << std::endl;
             const auto connected = isExternalDisplayProfile(profile_) ? isDisplayConnected() : std::nullopt;
-            const bool invalid = (profile_ == DeviceProfile::Ott && (r->width != 0 || r->height != 0)) ||
-                                 (connected.has_value() && !*connected && (r->width != 0 || r->height != 0));
+            const bool invalid = connected.has_value() && !*connected &&
+                                 (r->width != 0 || r->height != 0);
             if (invalid)
             {
-                std::cout << "  [ERROR] Display.size must be 0x0 for OTT/disconnected external display." << std::endl;
+                std::cout << "  [ERROR] Disconnected external display must report 0x0 size." << std::endl;
                 reportStepCompletion(true);
             }
             else

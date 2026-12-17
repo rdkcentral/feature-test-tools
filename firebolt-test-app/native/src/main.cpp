@@ -337,8 +337,15 @@ public:
     void reportEventProgressCompleted(const std::string& eventName, bool failed = false) override
     {
         bool shouldIncrement = false;
+        bool shouldNotifyUi = false;
         {
             std::lock_guard<std::mutex> lock(mtx);
+            if (failed)
+            {
+                this->failDetected = true;
+                hasChanged = true;
+                shouldNotifyUi = true;
+            }
             if (std::find(eventProgressReported_.begin(), eventProgressReported_.end(), eventName) ==
                 eventProgressReported_.end())
             {
@@ -349,6 +356,10 @@ public:
         if (shouldIncrement)
         {
             increment_progress(failed);
+        }
+        else if (shouldNotifyUi)
+        {
+            cv.notify_one();
         }
     }
 
@@ -454,6 +465,7 @@ public:
     {
         std::lock_guard<std::mutex> lock(mtx);
         updateReportResult(eventName, failed, details);
+        this->failDetected = this->failDetected || failed;
         appendDisplayStatus(std::string(failed ? "FAIL " : "PASS ") + eventName);
     }
 
@@ -636,9 +648,22 @@ public:
         };
 
         const char* configuredPath = std::getenv("FIREBOLT_TEST_REPORT_PATH");
-        const std::string reportPath = configuredPath && configuredPath[0] != '\0'
-                                           ? configuredPath
-                                           : "/tmp/firebolt-test-report.json";
+        std::string reportPath = "/tmp/firebolt-test-report.json";
+        if (configuredPath && configuredPath[0] != '\0')
+        {
+            const std::string configuredName(configuredPath);
+            const bool invalidName = configuredName.find("..") != std::string::npos ||
+                                     configuredName.find('/') != std::string::npos ||
+                                     configuredName.find('\\') != std::string::npos;
+            if (invalidName)
+            {
+                WARN("Ignoring unsafe FIREBOLT_TEST_REPORT_PATH value; using default report path");
+            }
+            else
+            {
+                reportPath = "/tmp/" + configuredName;
+            }
+        }
         std::ofstream reportFile(reportPath, std::ios::trunc);
         if (!reportFile)
         {
