@@ -170,6 +170,69 @@ public:
         shutdown();
     }
 
+    void triggerFocusChange() {
+        const char* self_appid = std::getenv("APPLICATION_TOKEN");
+        if (!self_appid) {
+            ERR("ThunderWSJRPC: APPLICATION_TOKEN environment variable not set");
+            return;
+        }
+
+        const char* home_app_id_env = std::getenv("HOMEAPPID");
+        if (!home_app_id_env) {
+            ERR("ThunderWSJRPC: HOMEAPPID environment variable not set, focus change cannot be triggered.");
+            return;
+        }
+
+        const std::string self_app_id(self_appid);
+        const std::string home_app_id(home_app_id_env);
+        DBG("ThunderWSJRPC: self_app_instance_id='{}', HOMEAPPID='{}'", self_app_id, home_app_id);
+
+        json loaded_apps_response;
+        if (!send_request("org.rdk.AppManager.getLoadedApps", json::object(), loaded_apps_response)) {
+            ERR("ThunderWSJRPC: Failed to query loaded applications for focus change.");
+            return;
+        }
+
+        if (!loaded_apps_response.contains("result") || !loaded_apps_response["result"].is_array()) {
+            ERR("ThunderWSJRPC: Invalid getLoadedApps response.");
+            return;
+        }
+
+        std::string home_app_instance_id;
+        for (const auto& app : loaded_apps_response["result"])
+        {
+            if (app.is_object() && app.value("appId", "") == home_app_id &&
+                app.contains("appInstanceId") && app["appInstanceId"].is_string())
+            {
+                home_app_instance_id = app["appInstanceId"].get<std::string>();
+                break;
+            }
+        }
+
+        if (home_app_instance_id.empty()) {
+            ERR("ThunderWSJRPC: Could not find appInstanceId for HOMEAPPID='{}'", home_app_id);
+            return;
+        } else {
+            DBG("ThunderWSJRPC: Found appInstanceId for HOMEAPPID='{}'", home_app_instance_id);
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(REQUEST_TIMEOUT_MS + 100));
+        json response;
+        json home_focus_params = {{"client", home_app_instance_id}};
+        if (!send_request("org.rdk.RDKWindowManager.setFocus", home_focus_params, response)) {
+            ERR("ThunderWSJRPC: Failed to set focus to HOMEAPPID='{}'", home_app_id);
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(REQUEST_TIMEOUT_MS + 100));
+
+        json self_focus_params = {{"client", self_app_id}};
+        if (!send_request("org.rdk.RDKWindowManager.setFocus", self_focus_params, response)) {
+            ERR("ThunderWSJRPC: Failed to restore focus to application '{}'", self_app_id);
+        }
+
+        INFO("ThunderWSJRPC: Focus changed to '{}' and restored to '{}'", home_app_instance_id, self_app_id);
+    }
+
     void start_thunder_tests(std::atomic<bool>& exitRequested, bool isStb) {
         const auto genericTestCalls = make_call_array(
             CallEntry{ "org.rdk.System.setTerritory",   { {"territory", "USA"}, {"region", "US-NY"} } },
@@ -249,6 +312,8 @@ public:
         if (!executeTestBatch(genericTestCalls) || (isStb && !executeTestBatch(stbTestCalls)) || (!isStb && !executeTestBatch(tvTestCalls))) {
             return;
         }
+
+        triggerFocusChange();
     }
 
     bool send_request(std::string_view method, const json& params, json& response) {

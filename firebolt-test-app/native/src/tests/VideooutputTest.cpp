@@ -706,10 +706,6 @@ void VideoOutputTest::runMethod(const std::string& method)
             std::cout << "  Subscribed. Subscription ID: " << onRefreshRateChangedSubId_ << std::endl;
             reportStepCompletion();
         }
-        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50100)
-        {
-            reportStepSkip("Platform does not support this event");
-        }
         else
         {
             reportStepCompletion(true);
