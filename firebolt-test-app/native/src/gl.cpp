@@ -34,7 +34,6 @@
 #include <deque>
 #include <iostream>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -195,44 +194,6 @@ struct AppContext {
     GLuint main_quad_vao_id = 0;                 // Tracks background quad channel arrays
     bool text_pipeline_initialized = false;
 };
-
-/**
- * @brief Formats a keycode and optional UTF-32 value into a human-readable string.
- * @param keycode The evdev keycode to format.
- * @param utf32 The optional UTF-32 value associated with the keycode.
- * @param showevdev If true, includes the evdev keycode in the output string
- * @return A formatted string representing the keycode and UTF-32 value.
- */
-static std::string format_key_display(uint32_t keycode, uint32_t utf32, bool showevdev = false)
-{
-    if (keycode == 0) {
-        return "?";
-    }
-
-    if (utf32 >= 0x20 && utf32 <= 0x7E) {
-        std::string out;
-        out.reserve(10);
-        out.push_back('\'');
-        out.push_back(static_cast<char>(utf32));
-        out.push_back('\'');
-        if (showevdev) {
-            out.push_back(' ');
-            out += std::to_string(keycode);
-        }
-        return out;
-    }
-
-    if (utf32 != 0) {
-        std::ostringstream os;
-        os << "U+" << std::uppercase << std::hex << utf32 << std::dec;
-        if (showevdev) {
-            os << ' ' << keycode;
-        }
-        return os.str();
-    }
-
-    return std::to_string(keycode);
-}
 
 /**
  * @brief Ensures that the run wake signal is created.
