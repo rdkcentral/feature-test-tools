@@ -37,4 +37,5 @@ public:
 
 private:
     Firebolt::SubscriptionId onIntentSubId_{ 0 };
+    Firebolt::SubscriptionId onIntentChangedSubId_{ 0 };
 };

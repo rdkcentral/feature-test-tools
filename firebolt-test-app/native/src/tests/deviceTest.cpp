@@ -56,6 +56,7 @@ DeviceTest::DeviceTest(fireboltVersion version)
         methods_.push_back("Device.setOsVersion");
         methods_.push_back("Device.firmware");
         methods_.push_back("Device.name");
+        methods_.push_back("Device.brandName");
     }
     methods_.push_back("Device.chipsetId");
     methods_.push_back("Device.hdr");
@@ -267,6 +268,17 @@ void DeviceTest::runMethod(const std::string& method)
             reportStepCompletion();
         } else {
             // Report step completion with failure if the call failed.
+            reportStepCompletion(true);
+        }
+    }
+    else if ("Device.brandName" == method)
+    {
+        auto r = IFireboltAccessor::Instance().DeviceInterface().brandName();
+        if (checkResult(r, method))
+        {
+            std::cout << "  brandName: " << *r << std::endl;
+            reportStepCompletion();
+        } else {
             reportStepCompletion(true);
         }
     }

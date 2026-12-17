@@ -45,6 +45,7 @@
 #include "tests/accessibilityTest.h"
 #include "tests/actionsTest.h"
 #include "tests/advertisingTest.h"
+#include "tests/audioTest.h"
 #include "tests/deviceTest.h"
 #include "tests/discoveryTest.h"
 #include "tests/displayTest.h"
@@ -375,7 +376,7 @@ static std::vector<std::unique_ptr<TestModuleBase>> buildModuleList(fireboltVers
         addModule("Advertising", []() { return std::make_unique<AdvertisingTest>(); });
         addModule("Device", [version]() { return std::make_unique<DeviceTest>(version); });
         addModule("Discovery", []() { return std::make_unique<DiscoveryTest>(); });
-        addModule("Display", []() { return std::make_unique<DisplayTest>(); });
+        addModule("Display", [version]() { return std::make_unique<DisplayTest>(version); });
 #if 0 // This app is running as Firebolt App.
         addModule("Lifecycle", []() { return std::make_unique<LifecycleTest>(); });
 #endif
@@ -390,6 +391,7 @@ static std::vector<std::unique_ptr<TestModuleBase>> buildModuleList(fireboltVers
     if (version >= FIREBOLT_VERSION_9)
     {
         addModule("Actions", []() { return std::make_unique<ActionsTest>(); });
+        addModule("Audio", []() { return std::make_unique<AudioTest>(); });
         addModule("SpeechSynthesis", []() { return std::make_unique<SpeechSynthesisTest>(); });
         addModule("Stats", []() { return std::make_unique<StatsTest>(); });
         addModule("VideoOutput", []() { return std::make_unique<VideoOutputTest>(); });

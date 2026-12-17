@@ -174,7 +174,8 @@ public:
         const auto genericTestCalls = make_call_array(
             CallEntry{ "org.rdk.System.setTerritory",   { {"territory", "USA"}, {"region", "US-NY"} } },
             CallEntry{ "org.rdk.System.setTimeZoneDST", { {"timeZone", "America/New_York"}, {"accuracy", "INITIAL"} } },
-            CallEntry{ "org.rdk.Xcast.setFriendlyName", { {"friendlyname", "FriendlyNameTest"} } },
+            CallEntry{ "org.rdk.System.setFriendlyName", { {"friendlyName", "FriendlyName1"}, {"accuracy", "INITIAL"} } },
+            CallEntry{ "org.rdk.System.setFriendlyName", { {"friendlyName", "FriendlyName2"}, {"accuracy", "INITIAL"} } },
             CallEntry{ "org.rdk.UserSettings.setPresentationLanguage", { {"presentationLanguage", "en-US"} } },
             CallEntry{ "org.rdk.UserSettings.setPreferredAudioLanguages", { {"preferredLanguages", "eng,spa"} } },
             CallEntry{ "org.rdk.NetworkManager.1.SetInterfaceState", { {"interface", "eth0"}, {"enabled", false} } },
@@ -187,6 +188,12 @@ public:
             CallEntry{ "org.rdk.DisplaySettings.setCurrentResolution", { {"videoDisplay", "HDMI0"}, {"resolution", "720p"}, {"ignoreEdid", true} } },
             CallEntry{ "org.rdk.DisplaySettings.setCurrentResolution", { {"videoDisplay", "HDMI0"}, {"resolution", "1080p60"}, {"ignoreEdid", true} } },
             CallEntry{ "org.rdk.DisplaySettings.setCurrentResolution", { {"videoDisplay", "HDMI0"}, {"resolution", "2160p60"}, {"ignoreEdid", true} } },
+            CallEntry{ "org.rdk.DisplaySettings.setEnableVideoPort", { {"videoDisplay", "HDMI0"}, {"enable", false} } },
+            CallEntry{ "org.rdk.DisplaySettings.setEnableVideoPort", { {"videoDisplay", "HDMI0"}, {"enable", true} } },
+            CallEntry{ "org.rdk.DisplaySettings.setVolumeLevel", { {"audioPort", "HDMI0"}, {"volumeLevel", 50} } },
+            CallEntry{ "org.rdk.DisplaySettings.setVolumeLevel", { {"audioPort", "HDMI0"}, {"volumeLevel", 75} } },
+            CallEntry{ "org.rdk.DisplaySettings.setMuted", { {"audioPort", "HDMI0"}, {"muted", true} } },
+            CallEntry{ "org.rdk.DisplaySettings.setMuted", { {"audioPort", "HDMI0"}, {"muted", false} } },
             CallEntry{ "org.rdk.DisplaySettings.setSoundMode", { {"audioPort", "HDMI0"}, {"soundMode", "STEREO"}, {"persist", false} } },
             CallEntry{ "org.rdk.DisplaySettings.setSoundMode", { {"audioPort", "HDMI0"}, {"soundMode", "SURROUND"}, {"persist", false} } },
             CallEntry{ "org.rdk.DisplaySettings.setSoundMode", { {"audioPort", "HDMI0"}, {"soundMode", "PASSTHRU"}, {"persist", false} } },
@@ -198,6 +205,12 @@ public:
         );
 
         const auto tvTestCalls = make_call_array(
+            CallEntry{ "org.rdk.DisplaySettings.setEnableVideoPort", { {"videoDisplay", "INTERNAL0"}, {"enable", false} } },
+            CallEntry{ "org.rdk.DisplaySettings.setEnableVideoPort", { {"videoDisplay", "INTERNAL0"}, {"enable", true} } },
+            CallEntry{ "org.rdk.DisplaySettings.setVolumeLevel", { {"audioPort", "SPEAKER0"}, {"volumeLevel", 50} } },
+            CallEntry{ "org.rdk.DisplaySettings.setVolumeLevel", { {"audioPort", "SPEAKER0"}, {"volumeLevel", 75} } },
+            CallEntry{ "org.rdk.DisplaySettings.setMuted", { {"audioPort", "SPEAKER0"}, {"muted", true} } },
+            CallEntry{ "org.rdk.DisplaySettings.setMuted", { {"audioPort", "SPEAKER0"}, {"muted", false} } },
             CallEntry{ "org.rdk.DisplaySettings.setSoundMode", { {"audioPort", "SPEAKER0"}, {"soundMode", "STEREO"}, {"persist", false} } },
             CallEntry{ "org.rdk.DisplaySettings.setSoundMode", { {"audioPort", "SPEAKER0"}, {"soundMode", "SURROUND"}, {"persist", false} } },
             CallEntry{ "org.rdk.DisplaySettings.setSoundMode", { {"audioPort", "SPEAKER0"}, {"soundMode", "PASSTHRU"}, {"persist", false} } },

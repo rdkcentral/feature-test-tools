@@ -28,9 +28,16 @@
 
 using namespace Firebolt;
 
-DisplayTest::DisplayTest()
+DisplayTest::DisplayTest(fireboltVersion version)
     : TestModuleBase("Display")
 {
+    if (version >= FIREBOLT_VERSION_9)
+    {
+        methods_.push_back("Display.onConnectedChanged.subscribe");
+        methods_.push_back("Display.onConnectedChanged.unsubscribe");
+        methods_.push_back("Display.unsubscribeAll");
+        methods_.push_back("Display.connected");
+    }
     methods_.push_back("Display.size");
     methods_.push_back("Display.maxResolution");
     methods_.push_back("Display.edid");
@@ -40,7 +47,90 @@ void DisplayTest::runMethod(const std::string& method)
 {
     std::cout << "[Display] Running: " << method << std::endl;
 
-    if ("Display.size" == method)
+    if ("Display.connected" == method)
+    {
+        auto r = IFireboltAccessor::Instance().DisplayInterface().connected();
+        if (checkResult(r, method))
+        {
+            std::cout << "  connected: " << std::boolalpha << *r << std::endl;
+            reportStepCompletion();
+        } else {
+            reportStepCompletion(true);
+        }
+    }
+    else if ("Display.onConnectedChanged.subscribe" == method)
+    {
+        if (0 != onConnectedChangedSubId_)
+        {
+            return;
+        }
+
+        auto r = IFireboltAccessor::Instance()
+                    .DisplayInterface()
+                    .subscribeOnConnectedChanged([this](bool connected) {
+                        std::cout << "  [EVENT] onConnectedChanged: connected="
+                                  << std::boolalpha << connected << std::endl;
+                        auto r2 = IFireboltAccessor::Instance().DisplayInterface().connected();
+                        if (checkResult(r2, "Query Display.connected"))
+                        {
+                            if (connected != *r2)
+                            {
+                                reportEventValidationFailure("onConnectedChanged",
+                                                             "Mismatch event payload != query response.");
+                            }
+                            else
+                            {
+                                reportStepCompletion();
+                            }
+                        }
+                        else
+                        {
+                            reportEventValidationFailure("onConnectedChanged",
+                                                         "Display.connected query failed.");
+                        }
+                    });
+        if (checkResult(r, method))
+        {
+            onConnectedChangedSubId_ = *r;
+            std::cout << "  Subscribed. Subscription ID: " << onConnectedChangedSubId_ << std::endl;
+            reportStepCompletion();
+        }
+        else
+        {
+            reportStepCompletion(true);
+        }
+    }
+    else if ("Display.onConnectedChanged.unsubscribe" == method)
+    {
+        if (0 == onConnectedChangedSubId_)
+        {
+            std::cout << "  [WARN] No active Display.onConnectedChanged subscription. Subscribe first."
+                      << std::endl;
+            reportStepCompletion(true);
+            return;
+        }
+
+        auto r = IFireboltAccessor::Instance()
+                    .DisplayInterface()
+                    .unsubscribe(onConnectedChangedSubId_);
+        if (checkResult(r, method))
+        {
+            onConnectedChangedSubId_ = 0;
+            reportStepCompletion();
+        }
+        else
+        {
+            reportStepCompletion(true);
+        }
+    }
+    else if ("Display.unsubscribeAll" == method)
+    {
+        IFireboltAccessor::Instance().DisplayInterface().unsubscribeAll();
+        onConnectedChangedSubId_ = 0;
+        std::cout << "  Unsubscribed from all Display events." << std::endl;
+        reportStepCompletion();
+    }
+    else if ("Display.size" == method)
     {
         auto r = IFireboltAccessor::Instance().DisplayInterface().size();
         if (checkResult(r, method))
