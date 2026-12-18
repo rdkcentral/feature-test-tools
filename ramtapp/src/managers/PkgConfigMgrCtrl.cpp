@@ -64,14 +64,13 @@ void PkgConfigMgrCtrl::handleGetConfigForInstalledPackageRequest()
     assert(cfgCtrl != nullptr && "IAppPackageManagerConfig interface is not initialized.");
 
     std::string packageId = retrieveInputFromUser<std::string>("Enter package Id: ", false, "");
-    std::string version = retrieveInputFromUser<std::string>("Enter package version: ", false, "");
 
     std::string config;
-    uint32_t result = cfgCtrl->GetConfigForInstalledPackage(packageId, version, config);
+    uint32_t result = cfgCtrl->GetConfigForInstalledPackage(packageId, config);
 
     if (result == Core::ERROR_NONE)
     {
-        std::cout << "Config for package " << packageId << " (" << version << "): " << config << std::endl;
+        std::cout << "Config for package " << packageId << ": " << config << std::endl;
     }
     else
     {
