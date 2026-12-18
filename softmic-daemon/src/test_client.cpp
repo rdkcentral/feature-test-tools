@@ -210,7 +210,13 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, HandleSignal);
 
     while (g_running != 0) {
-        lws_service(context, 0);
+        if (lws_service(context, 0) < 0) {
+            if (g_running != 0) {
+                std::cerr << "libwebsockets service loop failed\n";
+                state.failed = true;
+            }
+            break;
+        }
     }
 
     lws_context_destroy(context);

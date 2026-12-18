@@ -157,7 +157,7 @@ is not performed by the daemon.
 The text opcode is ignored on ingress. The configured endpoint is:
 
 ```text
-WSS ws://127.0.0.1:<inward.port>/mic
+wss://127.0.0.1:<inward.port>/mic
 ```
 
 For controlMgr, use `aowss://localhost:<inward.port>/mic` or an equivalent
@@ -250,37 +250,19 @@ Audio frames are binary WebSocket messages with no JSON header:
 
 ## Configuration
 
-The default configuration is `config/softmic.json` and is installed as
-`/etc/softmic/softmic.json`:
-
-```json
-{
-  "enforceEgressPeers":true,
-  "inward": {
-    "port": 9880,
-    "certificate": "/etc/softmic/server.crt",
-    "privateKey": "/etc/softmic/server.key"
-  },
-  "apps": [
-    {
-      "appId": "com.rdkcentral.refui",
-      "outwardAddress": "::1",
-      "outwardAddressV4": "127.0.0.1",
-      "outwardPort": 9881
-    }
-  ]
-}
-```
+The default configuration is `config/softmic.json` and is installed as `/etc/softmic/softmic.json`:
 
 Configuration rules:
 
-- `enforceEgressPeers` shall be boolean which shall enable/disable the peer PID validation.
+- `enforceEgressPeers` shall be boolean which shall enable/disable the peer PID validation. Note: enforcement unsupported at present.
 - `inward.port` must be non-zero and distinct from every app outward port.
 - Both TLS file paths must exist when the daemon starts.
 - `appId` and `outwardPort` must be unique within the configuration.
 - `outwardAddressV4` is required and identifies the IPv4 listener interface.
 - `outwardAddress` is required when the libwebsockets build enables IPv6.
 - Bind app listeners only to interfaces reachable by their intended containers.
+
+Refer to [default configuration](./config/softmic.json)
 
 ## Lifecycle and Startup State
 
@@ -336,11 +318,11 @@ without Unix domain socket mounts—and all containers currently run under the s
 transitions via `org.rdk.LifecycleManager.1.onAppLifecycleStateChanged`.
  - Both `active_app_id` and `active_instance_id` are recorded whenever an application enters `ACTIVE` / `APP_STATE_ACTIVE`.
 2. Container Identity Resolution (ResolveContainerIdentity):
- - Scans `/run/rdk/crun/*_<appId>_*/status` for a container whose `bundle` path contains the active `appInstanceId`.
- - Extracts the container's host init `pid` and reads its owner UID via `stat("/proc/<pid>")`.
+ - Reads the container PID from `/tmp/ralf/<appInstanceId>/container.pid` after checking the hostname in `config.json`, or falls back to a matching status file under `/run/rdk/crun`.
+ - Reads the `pid` and `net` namespace inodes from `/proc/<pid>/ns/`.
 3. Network Namespace Socket Check (VerifyContainerPeer):
- - Inspects `/proc/<pid>/net/tcp` for an `ESTABLISHED (st == 01)` socket whose remote address matches `127.0.0.1:<outward_port> (0100007F:<port_hex>)` and whose socket UID matches the container UID.
- - Rejects any connection from inactive apps, other containers, or host processes.
+ - Looks up an established socket by port pair in the daemon's `/proc/net/tcp` or `/proc/net/tcp6` and finds its owner through `/proc/*/fd`.
+ - Rejects the connection if no owner is found or if either of the owner's namespace inodes cannot be verified against the container's.
 4. Instance Binding & Automatic Eviction:
  - Once verified, the connection is bound to `client_instance_id`.
  - Before queuing or writing any audio frame, softmic-daemon re-verifies `client_instance_id == active_instance_id`.
@@ -348,8 +330,9 @@ transitions via `org.rdk.LifecycleManager.1.onAppLifecycleStateChanged`.
 
 ## One-time TLS Certificate Setup
 
-Control manager by default uses TLS enabled connections over websocket for audio streaming.
-Generate a key and self-signed certificate outside the source tree(on device) one time:
+Control Manager uses TLS-enabled WebSocket connections for audio streaming. The
+BitBake recipe generates a development identity by default; use the following
+steps only for manual certificate generation or host-style setup:
 
 ```sh
 umask 077
@@ -387,60 +370,169 @@ certificate or hostname verification to work around a mismatch.
 
 ## One-time runtime user creation for daemon service
 
-softmic-daemon service runs as a non-root mode. Following command execution on device helps to create the required user and permissions
-if it is not configured at image build-time.
+The BitBake recipe creates the `softmic` system user and group at image build time. A
+manual fallback is only needed on an image that was not built with the recipe:
+
 ```sh
 addgroup -S softmic
 adduser -S -D -H -G softmic -s /sbin/nologin softmic
-
 chown root:softmic /etc/softmic /etc/softmic/server.key
 chmod 0750 /etc/softmic
 chmod 0640 /etc/softmic/server.key
-
 systemctl restart softmic-daemon.service
 ```
 
 ## Build and Run
 
-Build the daemon:
+Bitbake recipe for integrating for building:
 
 ```sh
-cmake -S . -B build
-cmake --build build --target softmic-daemon
-```
+cat softmic-openssl.cnf
+[req]
+distinguished_name = softmic_dn
 
-Build the optional test application:
+[softmic_dn]
+CN = localhost
+```
 
 ```sh
-cmake -S . -B build -DSOFTMIC_BUILD_TEST_APP=ON
-cmake --build build --target softmic-test-app
-softmic-test-app 127.0.0.1 9881 /mic
+SUMMARY = "softmic-daemon PoC"
+DESCRIPTION = "Stream raw Voice input audio to local application containers"
+LICENSE = "CLOSED"
+
+SRC_URI = "${CMF_GITHUB_ROOT}/feature-test-tools;${CMF_GITHUB_SRC_URI_SUFFIX} \
+            file://softmic-openssl.cnf \
+            "
+SRCREV = "<SHA>"
+PV = "0.3.0"
+PR = "r0"
+
+S = "${WORKDIR}/git/softmic-daemon"
+
+inherit cmake pkgconfig systemd useradd
+
+USERADD_PACKAGES = "${PN}"
+GROUPADD_PARAM:${PN} = "--system softmic"
+USERADD_PARAM:${PN} = "--system --home-dir /nonexistent --no-create-home --shell /sbin/nologin --gid softmic softmic"
+SYSTEMD_SERVICE:${PN} = "softmic-daemon.service"
+
+DEPENDS += "openssl openssl-native libwebsockets wpeframework"
+RDEPENDS:${PN} += "openssl libwebsockets wpeframework ca-certificates"
+PACKAGE_WRITE_DEPS += "openssl-native debianutils-native"
+
+EXTRA_OECMAKE += "-DCMAKE_BUILD_TYPE=Release -DSOFTMIC_BUILD_TEST_APP=ON"
+
+SOFTMIC_GENERATE_CERTIFICATE ?= "1"
+
+do_install:append() {
+        softmic_dir="${D}${sysconfdir}/softmic"
+        softmic_cert="$softmic_dir/server.crt"
+        softmic_key="$softmic_dir/server.key"
+        install -d -m 0750 "$softmic_dir"
+        chown 0:softmic "$softmic_dir"
+
+        if [ -e "${WORKDIR}/server.crt" ] || [ -e "${WORKDIR}/server.key" ]; then
+                [ -f "${WORKDIR}/server.crt" ] && [ -f "${WORKDIR}/server.key" ] ||
+                        bbfatal "softmic requires both server.crt and server.key in SRC_URI"
+                install -m 0644 "${WORKDIR}/server.crt" "$softmic_cert"
+                install -m 0640 "${WORKDIR}/server.key" "$softmic_key"
+        elif [ -e "$softmic_cert" ] || [ -e "$softmic_key" ]; then
+                [ -f "$softmic_cert" ] && [ -f "$softmic_key" ] ||
+                        bbfatal "softmic requires both server.crt and server.key; refusing to replace partial credentials"
+        else
+                [ "${SOFTMIC_GENERATE_CERTIFICATE}" = "1" ] ||
+                        bbfatal "Supply softmic server.crt and server.key or enable SOFTMIC_GENERATE_CERTIFICATE"
+                bbwarn "Generating a development softmic TLS identity shared by all devices using this package"
+                (
+                        umask 077
+                        openssl req -config "${WORKDIR}/softmic-openssl.cnf" \
+                                -x509 -newkey rsa:2048 -sha256 -nodes -days 3650 \
+                                -keyout "$softmic_key" -out "$softmic_cert" \
+                                -subj "/CN=localhost" \
+                                -addext "subjectAltName=DNS:localhost,IP:127.0.0.1,IP:::1" \
+                                -addext "basicConstraints=critical,CA:TRUE" \
+                                -addext "extendedKeyUsage=serverAuth"
+                ) || bbfatal "Failed to generate the softmic TLS identity"
+        fi
+
+        openssl x509 -in "$softmic_cert" -noout -checkend 0 ||
+                bbfatal "The softmic certificate is invalid or expired"
+        softmic_cert_pubkey=$(openssl x509 -in "$softmic_cert" -pubkey -noout) ||
+                bbfatal "Cannot read the softmic certificate public key"
+        softmic_key_pubkey=$(openssl pkey -in "$softmic_key" -passin pass: -pubout) ||
+                bbfatal "The softmic private key must be valid and unencrypted"
+        [ "$softmic_cert_pubkey" = "$softmic_key_pubkey" ] ||
+                bbfatal "The softmic certificate and private key do not match"
+
+        chown 0:softmic "$softmic_cert" "$softmic_key" "$softmic_dir/softmic.json"
+        chmod 0644 "$softmic_cert"
+        chmod 0640 "$softmic_key" "$softmic_dir/softmic.json"
+
+        install -d -m 0755 "${D}${prefix}/local/share/ca-certificates"
+        install -m 0644 "$softmic_cert" \
+                "${D}${prefix}/local/share/ca-certificates/softmic-local.crt"
+        chown 0:0 "${D}${prefix}/local/share/ca-certificates/softmic-local.crt"
+}
+
+pkg_postinst:${PN}() {
+        SYSROOT="$D" "$D${sbindir}/update-ca-certificates"
+}
+
+pkg_postrm:${PN}() {
+        if [ -x "$D${sbindir}/update-ca-certificates" ]; then
+                SYSROOT="$D" "$D${sbindir}/update-ca-certificates"
+        fi
+}
+
+FILES:${PN} += " /etc/* /lib/systemd/ ${prefix}/local/share/ca-certificates/softmic-local.crt"
 ```
 
-Run manually:
+Build and install the package from the Yocto build environment:
 
 ```sh
-THUNDER_ACCESS=127.0.0.1:9998 \
-SOFTMIC_DEBUG=1 \
-/usr/bin/softmic-daemon /etc/softmic/softmic.json
+bitbake softmic-daemon
 ```
 
-Set `SOFTMIC_DEBUG=1` or `true` to enable daemon debug messages. The systemd
-unit can be overridden with:
+Add `softmic-daemon` to the target image package list, or install the package
+on a running development target. The recipe enables `softmic-test-app`, installs
+`/usr/bin/softmic-daemon`, and creates `/etc/softmic/softmic.json` plus the
+systemd unit.
+
+By default, the recipe generates a development TLS identity. A release or
+shared-device build can instead provide both `server.crt` and `server.key` through
+`SRC_URI`; the recipe rejects missing or mismatched credentials.
+
+Start or inspect the packaged service:
+
+```sh
+systemctl start softmic-daemon.service
+systemctl status softmic-daemon.service
+journalctl -u softmic-daemon.service -f
+```
+
+Set `SOFTMIC_DEBUG=1` or `true` through a systemd drop-in to enable debug logs:
 
 ```ini
 [Service]
 Environment=SOFTMIC_DEBUG=1
 ```
 
-The systemd unit already sets `THUNDER_ACCESS=127.0.0.1:9998`. Override it in
-a systemd drop-in if the device uses a different Thunder address.
+The packaged unit sets `THUNDER_ACCESS=127.0.0.1:9998`. Override it in the same
+drop-in if the device uses a different Thunder address.
+
+The test application is installed when `SOFTMIC_BUILD_TEST_APP=ON` is enabled,
+which is the recipe default:
+
+```sh
+softmic-test-app 127.0.0.1 9881 /mic
+```
 
 ### Using the test app
 
-| Mode | CMake Flag | Behavior |
+| Mode | Setting | Behavior |
 | -- | -- | -- |
-| Development / Host Testing | `-DSOFTMIC_BUILD_TEST_APP=ON` and `enforceEgressPeers` disabled in configuration | Allows local host tools (softmic-test-app) to connect to `127.0.0.1:<port>` without a crun container. |
+| Yocto target / Development | `SOFTMIC_BUILD_TEST_APP=ON` | Installs `softmic-test-app`; set `enforceEgressPeers` to `false` for direct host/container testing without crun peer identity. |
+| Standalone CMake build | `-DSOFTMIC_BUILD_TEST_APP=ON` | Builds the test application outside the Yocto integration flow. |
 
 ## Larboard Environment
 
@@ -453,32 +545,3 @@ SB_SOFTMIC_URL=ws://<daemon-address>:<outwardPort>/mic
 Set `SB_SOFTMIC_LOG_LEVEL` to `ERROR`, `WARNING`, `INFO`, or `DEBUG` to control
 Larboard microphone-client logs. The default is `WARNING`. Larboard uses POSIX
 sockets and has no additional WebSocket-library dependency.
-
-## Sample BitBake Recipe
-
-```bitbake
-SUMMARY = "softmic-daemon PoC"
-DESCRIPTION = "Stream raw Voice input audio to local application containers"
-LICENSE = "CLOSED"
-
-SRC_URI = "${CMF_GITHUB_ROOT}/feature-test-tools;${CMF_GITHUB_SRC_URI_SUFFIX}"
-SRCREV = "${AUTOREV}"  <=== Replace with SHA
-PV = "0.0.1"
-PR = "r0"
-
-S = "${WORKDIR}/git/softmic-daemon"
-
-inherit cmake pkgconfig systemd useradd
-
-USERADD_PACKAGES = "${PN}"
-GROUPADD_PARAM:${PN} = "--system softmic"
-USERADD_PARAM:${PN} = "--system --home-dir /nonexistent --no-create-home --shell /sbin/nologin --gid softmic softmic"
-SYSTEMD_SERVICE:${PN} = "softmic-daemon.service"
-
-DEPENDS += "openssl libwebsockets wpeframework"
-RDEPENDS:${PN} += "openssl libwebsockets wpeframework"
-
-EXTRA_OECMAKE += "-DCMAKE_BUILD_TYPE=Release -DSOFTMIC_BUILD_TEST_APP=ON"
-
-FILES:${PN} += " /etc/* /lib/systemd/"
-```

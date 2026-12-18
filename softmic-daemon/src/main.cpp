@@ -76,6 +76,7 @@ bool DebugLoggingEnabled()
 #define log_error(...) std::cerr << __VA_ARGS__ << std::endl
 
 constexpr size_t kMaxQueuedAudioBytes = 256 * 1024;
+constexpr size_t kMaxSyncRequestBytes = 1024;
 constexpr uint32_t kLifecycleSubscribeTimeoutMs = 5000;
 constexpr int kSnapshotMaxRetries = 5;
 constexpr auto kSnapshotRetryDelay = std::chrono::milliseconds(200);
@@ -143,6 +144,7 @@ struct AppEndpoint {
     uint64_t audio_frames_dropped = 0;
     uint64_t audio_bytes_dropped = 0;
     bool sync_pending = true;
+    std::string sync_request_buffer;
 };
 
 struct IngressEndpoint {
@@ -693,8 +695,8 @@ auto ResolveContainerIdentity(const std::string& app_id,
         if (pid_file.is_open() && cfg_file.is_open()) {
             const std::string cfg_raw((std::istreambuf_iterator<char>(cfg_file)),
                                       std::istreambuf_iterator<char>());
-            if (cfg_raw.find("\"hostname\": \"" + app_id + "\"") != std::string::npos ||
-                cfg_raw.find("\"hostname\":\"" + app_id + "\"") != std::string::npos) {
+            OciConfigJson oci_config;
+            if (oci_config.FromString(cfg_raw) && oci_config.hostname.Value() == app_id) {
                 long parsed_pid = 0;
                 if (pid_file >> parsed_pid && parsed_pid > 0) {
                     pid = static_cast<pid_t>(parsed_pid);
@@ -890,6 +892,8 @@ int IngressCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, 
                     return -1;
                 }
                 ingress->active_client = wsi;
+                ingress->audio_frames_received = 0;
+                ingress->audio_bytes_received = 0;
             }
             log_info("controlMgr WSS session established");
             SetUpstreamConnected(*ingress->shared, true);
@@ -1004,6 +1008,7 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 app->audio_frames_dropped = 0;
                 app->audio_bytes_dropped = 0;
                 app->sync_pending = true;
+                app->sync_request_buffer.clear();
                 app->queue.clear();
                 app->queued_bytes = 0;
             }
@@ -1013,10 +1018,23 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
         }
         case LWS_CALLBACK_RECEIVE: {
             if (lws_frame_is_binary(wsi) == 0 && in != nullptr && len > 0) {
+                std::lock_guard<std::mutex> lock(app->mutex);
+                if (app->sync_request_buffer.size() >= kMaxSyncRequestBytes ||
+                    len > kMaxSyncRequestBytes - app->sync_request_buffer.size()) {
+                    app->sync_request_buffer.clear();
+                    log_error("Oversized SYNC_REQ text frame for app " << app->config.app_id);
+                    return -1;
+                }
+                app->sync_request_buffer.append(static_cast<const char*>(in), len);
+
+                if (lws_remaining_packet_payload(wsi) != 0 || lws_is_final_fragment(wsi) == 0) {
+                    break;
+                }
+
                 SyncRequestJson request;
-                if (request.FromString(std::string(static_cast<const char*>(in), len)) &&
-                        request.type.Value() == "SYNC_REQ") {
-                    std::lock_guard<std::mutex> lock(app->mutex);
+                const std::string payload = std::move(app->sync_request_buffer);
+                app->sync_request_buffer.clear();
+                if (request.FromString(payload) && request.type.Value() == "SYNC_REQ") {
                     app->sync_pending = true;
                     lws_callback_on_writable(wsi);
                 }
@@ -1128,6 +1146,7 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
                 app->client_instance_id.clear();
                 app->pending_instance_id.clear();
                 app->close_client = false;
+                app->sync_request_buffer.clear();
                 app->queue.clear();
                 app->queued_bytes = 0;
                 log_info("App client disconnected for " << app->config.app_id);
@@ -1498,12 +1517,9 @@ int main(int argc, char** argv)
     }
     log_info("LifecycleManager subscription active, Entering main event loop");
 
-    bool lifecycle_recovery = false;
-    auto next_lifecycle_check = std::chrono::steady_clock::now();
-
-    while (g_running != 0) {
-        if (std::chrono::steady_clock::now() >= next_lifecycle_check) {
-            next_lifecycle_check = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    std::thread lifecycle_worker([&shared, lifecycle = std::move(lifecycle)]() mutable {
+        bool lifecycle_recovery = false;
+        while (g_running != 0) {
             const bool lifecycle_plugins_active =
                 IsPluginActivated("org.rdk.LifecycleManager") &&
                 IsPluginActivated("org.rdk.AppManager");
@@ -1511,11 +1527,11 @@ int main(int argc, char** argv)
             if (!lifecycle_plugins_active) {
                 if (!lifecycle_recovery) {
                     log_error("LifecycleManager or AppManager unavailable; clearing active route");
+                    lifecycle.reset();
                     {
                         std::lock_guard<std::mutex> lock(shared.mutex);
                         ClearActiveRouteLocked(shared);
                     }
-                    lifecycle.reset();
                     lifecycle_recovery = true;
                 }
             } else if (lifecycle_recovery) {
@@ -1525,11 +1541,19 @@ int main(int argc, char** argv)
                     lifecycle_recovery = false;
                 } else {
                     lifecycle.reset();
+                    {
+                        std::lock_guard<std::mutex> lock(shared.mutex);
+                        ClearActiveRouteLocked(shared);
+                    }
                     log_error("Lifecycle recovery failed; retrying");
                 }
             }
-        }
 
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+        }
+    });
+
+    while (g_running != 0) {
         for (auto& app : apps) {
             std::lock_guard<std::mutex> lock(app->mutex);
             if (app->client != nullptr &&
@@ -1540,12 +1564,15 @@ int main(int argc, char** argv)
         const int result = lws_service(context, 0);
         if (result < 0 && g_running != 0) {
             log_error("libwebsockets service loop failed: " << result);
+            g_running = 0;
+            lifecycle_worker.join();
             CleanupResources(shared, lifecycle, context);
             return ERROR_INGRESS;
         }
     }
 
     log_info("Stopping softmic-daemon");
+    lifecycle_worker.join();
     CleanupResources(shared, lifecycle, context);
     return ERROR_NONE;
 }
