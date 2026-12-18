@@ -28,11 +28,13 @@
 class DeviceTest : public TestModuleBase
 {
 public:
-    explicit DeviceTest(fireboltVersion version = FIREBOLT_VERSION_ALL);
+    explicit DeviceTest(fireboltVersion version = FIREBOLT_VERSION_ALL,
+                        DeviceProfile profile = DeviceProfile::Unknown);
     ~DeviceTest() override = default;
     void runMethod(const std::string& method) override;
 
 private:
+    DeviceProfile profile_;
     Firebolt::SubscriptionId onHdrChangedSubId_{ 0 };
     Firebolt::SubscriptionId onDolbyAtmosExperienceAvailableChangedSubId_{ 0 };
     Firebolt::SubscriptionId onNameChangedSubId_{ 0 };

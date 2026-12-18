@@ -156,6 +156,7 @@ void LifecycleTest::runMethod(const std::string& method)
                           << " -> "
                           << lifecycleStateStr(change.newState)
                           << std::endl;
+                reportEventValidationSuccess("onStateChanged");
                 reportStepCompletion();
             }
         };

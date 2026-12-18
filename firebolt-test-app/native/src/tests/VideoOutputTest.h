@@ -29,11 +29,13 @@
 class VideoOutputTest : public TestModuleBase
 {
 public:
-    explicit VideoOutputTest(fireboltVersion version = FIREBOLT_VERSION_ALL);
+    explicit VideoOutputTest(fireboltVersion version = FIREBOLT_VERSION_ALL,
+                             DeviceProfile profile = DeviceProfile::Unknown);
     ~VideoOutputTest() override = default;
     void runMethod(const std::string& method) override;
 
 private:
+    DeviceProfile profile_;
     Firebolt::SubscriptionId onResolutionChangedSubId_{ 0 };
     Firebolt::SubscriptionId onHdcpChangedSubId_{ 0 };
     Firebolt::SubscriptionId onCecStateChangedSubId_{ 0 };

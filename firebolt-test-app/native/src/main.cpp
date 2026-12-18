@@ -45,6 +45,7 @@
 #include "tests/accessibilityTest.h"
 #include "tests/actionsTest.h"
 #include "tests/advertisingTest.h"
+#include "tests/audioTest.h"
 #include "tests/deviceTest.h"
 #include "tests/discoveryTest.h"
 #include "tests/displayTest.h"
@@ -60,6 +61,7 @@
 #include "tests/VideoOutputTest.h"
 
 #include <firebolt/firebolt.h>
+#include <firebolt/client_version.h>
 
 #include <algorithm>
 #include <array>
@@ -70,11 +72,15 @@
 #include <cstdio>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <cstring>
 #include <deque>
 #include <future>
+#include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -105,6 +111,23 @@ using LocalLogger = RuntimeLogger<AppLoggerConfig>;
 
 class ProgressController : public ITestProgressTracker {
 private:
+    enum class ReportStatus
+    {
+        NotTested,
+        Pass,
+        Fail,
+        Skipped
+    };
+
+    struct ReportEntry
+    {
+        std::string name;
+        bool isEvent;
+        bool attempted;
+        ReportStatus status;
+        std::string details;
+    };
+
     mutable std::mutex mtx;
     std::condition_variable cv;
 
@@ -114,9 +137,97 @@ private:
     bool hasChanged = false;
     bool shutdownSignaled = false;
     bool failDetected = false;
+    std::string activeReportTest_;
+    std::thread::id activeReportThread_;
+    std::deque<std::string> displayStatuses_;
+    std::vector<std::string> eventProgressReported_;
     std::vector<std::string> validationFailures_;  // Track event validation failures
+    std::vector<ReportEntry> reportEntries_;
+
+    void appendDisplayStatus(const std::string& status)
+    {
+        displayStatuses_.push_back(status);
+        if (displayStatuses_.size() > 14)
+        {
+            displayStatuses_.pop_front();
+        }
+        hasChanged = true;
+        cv.notify_one();
+    }
+
+    void updateReportResult(const std::string& testName, bool failed,
+                            const std::string& details = {})
+    {
+        auto it = std::find_if(reportEntries_.begin(), reportEntries_.end(),
+                               [&testName](const ReportEntry& entry) { return entry.name == testName; });
+        if (it == reportEntries_.end())
+        {
+            reportEntries_.push_back({testName, false, true,
+                                      failed ? ReportStatus::Fail : ReportStatus::Pass,
+                                      details});
+            return;
+        }
+
+        if (failed || it->status == ReportStatus::NotTested || it->status == ReportStatus::Skipped)
+        {
+            it->status = failed ? ReportStatus::Fail : ReportStatus::Pass;
+        }
+        if (!details.empty())
+        {
+            if (!it->details.empty())
+            {
+                it->details += "; ";
+            }
+            it->details += details;
+        }
+    }
+
+    static const char* reportStatusName(ReportStatus status)
+    {
+        switch (status)
+        {
+            case ReportStatus::Pass: return "PASS";
+            case ReportStatus::Fail: return "FAIL";
+            case ReportStatus::Skipped: return "SKIPPED";
+            case ReportStatus::NotTested: return "NOT TESTED";
+        }
+        return "NOT TESTED";
+    }
+
+    static const char* jsonStatusName(ReportStatus status)
+    {
+        switch (status)
+        {
+            case ReportStatus::Pass: return "pass";
+            case ReportStatus::Fail: return "fail";
+            case ReportStatus::Skipped: return "skipped";
+            case ReportStatus::NotTested: return "not_tested";
+        }
+        return "not_tested";
+    }
+
+    static std::string utcTimestamp()
+    {
+        const auto now = std::chrono::system_clock::now();
+        const std::time_t nowTime = std::chrono::system_clock::to_time_t(now);
+        std::tm utcTime{};
+#if defined(_WIN32)
+        gmtime_s(&utcTime, &nowTime);
+#else
+        gmtime_r(&nowTime, &utcTime);
+#endif
+        std::ostringstream stream;
+        stream << std::put_time(&utcTime, "%Y-%m-%dT%H:%M:%SZ");
+        return stream.str();
+    }
 
 public:
+    void addDisplayStatus(const std::string& status)
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        appendDisplayStatus(status);
+    }
+
     /**
      * Sets the total number of steps for progress tracking.
      * Resets the current count and percentage to zero.
@@ -206,7 +317,99 @@ public:
      */
     void reportStepCompleted(bool failDetected = false) override
     {
-        increment_progress(failDetected);
+        bool isReportThread = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            isReportThread = !activeReportTest_.empty() &&
+                             activeReportThread_ == std::this_thread::get_id();
+            if (isReportThread)
+            {
+                updateReportResult(activeReportTest_, failDetected);
+                appendDisplayStatus(std::string(failDetected ? "FAIL " : "PASS ") + activeReportTest_);
+            }
+        }
+        if (isReportThread)
+        {
+            increment_progress(failDetected);
+        }
+    }
+
+    void reportEventProgressCompleted(const std::string& eventName, bool failed = false) override
+    {
+        bool shouldIncrement = false;
+        bool shouldNotifyUi = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (failed)
+            {
+                this->failDetected = true;
+                hasChanged = true;
+                shouldNotifyUi = true;
+            }
+            if (std::find(eventProgressReported_.begin(), eventProgressReported_.end(), eventName) ==
+                eventProgressReported_.end())
+            {
+                eventProgressReported_.push_back(eventName);
+                shouldIncrement = true;
+            }
+        }
+        if (shouldIncrement)
+        {
+            increment_progress(failed);
+        }
+        else if (shouldNotifyUi)
+        {
+            cv.notify_one();
+        }
+    }
+
+    void reportStepSkipped(const std::string& details = {}) override
+    {
+        bool skippedEvent = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (!activeReportTest_.empty() && activeReportThread_ == std::this_thread::get_id())
+            {
+                auto it = std::find_if(reportEntries_.begin(), reportEntries_.end(),
+                                       [this](const ReportEntry& entry) {
+                                           return entry.name == activeReportTest_;
+                                       });
+                if (it != reportEntries_.end())
+                {
+                    it->status = ReportStatus::Skipped;
+                    it->details = details;
+                }
+                static constexpr std::string_view kSubscribeSuffix = ".subscribe";
+                if (activeReportTest_.size() >= kSubscribeSuffix.size() &&
+                    activeReportTest_.compare(activeReportTest_.size() - kSubscribeSuffix.size(),
+                                              kSubscribeSuffix.size(), kSubscribeSuffix) == 0)
+                {
+                    const std::string eventName = activeReportTest_.substr(
+                        0, activeReportTest_.size() - kSubscribeSuffix.size());
+                    auto event = std::find_if(reportEntries_.begin(), reportEntries_.end(),
+                                              [&eventName](const ReportEntry& entry) {
+                                                  return entry.name == eventName;
+                                              });
+                    if (event != reportEntries_.end())
+                    {
+                        event->status = ReportStatus::Skipped;
+                        event->details = details;
+                        if (std::find(eventProgressReported_.begin(), eventProgressReported_.end(), eventName) ==
+                            eventProgressReported_.end())
+                        {
+                            eventProgressReported_.push_back(eventName);
+                            skippedEvent = true;
+                        }
+                    }
+                }
+                appendDisplayStatus("SKIPPED " + activeReportTest_);
+            }
+        }
+        increment_progress(false);
+        if (skippedEvent)
+        {
+            increment_progress(false);
+        }
     }
 
     /**
@@ -216,13 +419,264 @@ public:
      */
     void reportValidationFailure(const std::string& details) override
     {
+        bool shouldIncrement = false;
         {
             std::lock_guard<std::mutex> lock(mtx);
             validationFailures_.push_back(details);
             this->failDetected = true;
+            const size_t separator = details.find(':');
+            const std::string eventName = details.substr(0, separator);
+            if (std::find(eventProgressReported_.begin(), eventProgressReported_.end(), eventName) ==
+                eventProgressReported_.end())
+            {
+                eventProgressReported_.push_back(eventName);
+                shouldIncrement = true;
+            }
         }
-        // Update the progress percentage to reflect the failure.
-        increment_progress(true);
+        if (shouldIncrement)
+        {
+            increment_progress(true);
+        }
+    }
+
+    void beginReportTest(const std::string& testName) override
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        activeReportTest_ = testName;
+        activeReportThread_ = std::this_thread::get_id();
+        appendDisplayStatus("RUNNING " + testName);
+        auto it = std::find_if(reportEntries_.begin(), reportEntries_.end(),
+                               [&testName](const ReportEntry& entry) { return entry.name == testName; });
+        if (it != reportEntries_.end())
+        {
+            it->attempted = true;
+        }
+    }
+
+    void endReportTest() override
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        activeReportTest_.clear();
+        activeReportThread_ = {};
+    }
+
+    void reportEventResult(const std::string& eventName, bool failed,
+                           const std::string& details = {}) override
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        updateReportResult(eventName, failed, details);
+        this->failDetected = this->failDetected || failed;
+        appendDisplayStatus(std::string(failed ? "FAIL " : "PASS ") + eventName);
+    }
+
+    void reportEventSkipped(const std::string& eventName,
+                            const std::string& details = {}) override
+    {
+        bool shouldIncrement = false;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            auto it = std::find_if(reportEntries_.begin(), reportEntries_.end(),
+                                   [&eventName](const ReportEntry& entry) {
+                                       return entry.name == eventName;
+                                   });
+            if (it != reportEntries_.end())
+            {
+                it->status = ReportStatus::Skipped;
+                it->details = details;
+            }
+            if (std::find(eventProgressReported_.begin(), eventProgressReported_.end(), eventName) ==
+                eventProgressReported_.end())
+            {
+                eventProgressReported_.push_back(eventName);
+                shouldIncrement = true;
+            }
+            appendDisplayStatus("SKIPPED " + eventName);
+        }
+        if (shouldIncrement)
+        {
+            increment_progress(false);
+        }
+    }
+
+    std::vector<std::string> displayStatuses() const
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        return {displayStatuses_.begin(), displayStatuses_.end()};
+    }
+
+    void registerReportTest(const std::string& testName, bool isEvent = false)
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        auto it = std::find_if(reportEntries_.begin(), reportEntries_.end(),
+                               [&testName](const ReportEntry& entry) { return entry.name == testName; });
+        if (it == reportEntries_.end())
+        {
+            reportEntries_.push_back({testName, isEvent, false, ReportStatus::NotTested, {}});
+        }
+    }
+
+    void printTestReport()
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        for (auto& entry : reportEntries_)
+        {
+            if (!entry.isEvent && !entry.attempted && entry.status == ReportStatus::NotTested)
+            {
+                entry.status = ReportStatus::Skipped;
+            }
+        }
+        for (auto& entry : reportEntries_)
+        {
+            if (entry.status != ReportStatus::NotTested && entry.status != ReportStatus::Fail)
+            {
+                continue;
+            }
+
+            static constexpr std::string_view kUnsubscribeSuffix = ".unsubscribe";
+            static constexpr std::string_view kSubscribeSuffix = ".subscribe";
+            std::string subscriptionName;
+            if (entry.isEvent)
+            {
+                subscriptionName = entry.name + std::string(kSubscribeSuffix);
+            }
+            else if (entry.name.size() >= kUnsubscribeSuffix.size() &&
+                     entry.name.compare(entry.name.size() - kUnsubscribeSuffix.size(),
+                                        kUnsubscribeSuffix.size(), kUnsubscribeSuffix) == 0)
+            {
+                subscriptionName = entry.name.substr(0, entry.name.size() - kUnsubscribeSuffix.size()) +
+                                   std::string(kSubscribeSuffix);
+            }
+
+            if (subscriptionName.empty())
+            {
+                continue;
+            }
+            const auto subscription = std::find_if(
+                reportEntries_.begin(), reportEntries_.end(),
+                [&subscriptionName](const ReportEntry& candidate) {
+                    return candidate.name == subscriptionName;
+                });
+            if (subscription != reportEntries_.end() &&
+                (subscription->status == ReportStatus::Fail ||
+                 subscription->status == ReportStatus::Skipped))
+            {
+                entry.status = ReportStatus::Skipped;
+                if (entry.details.empty())
+                {
+                    entry.details = "Subscription was not established";
+                }
+            }
+        }
+
+        std::cout << "\n======================== Consolidated Test Report ========================" << std::endl;
+        std::cout << "\tFirebolt Native Test App Version: " << PROJECT_VERSION << std::endl;
+        std::cout << "\tFirebolt C++ Client Version: " << Firebolt::Version::String << std::endl;
+        std::cout << "--------------------------------------------------------------------------" << std::endl;
+        for (const auto& entry : reportEntries_)
+        {
+            const size_t separator = entry.name.find('.');
+            const std::string module = separator == std::string::npos
+                                           ? entry.name
+                                           : entry.name.substr(0, separator);
+            const std::string methodOrEvent = separator == std::string::npos
+                                                   ? ""
+                                                   : entry.name.substr(separator + 1);
+            std::cout << module << " - " << methodOrEvent << " - "
+                      << reportStatusName(entry.status);
+            if (!entry.details.empty())
+            {
+                std::cout << " - " << entry.details;
+            }
+            std::cout << std::endl;
+        }
+        std::cout << "======================== End Test Report ================================" << std::endl;
+
+        Json summary = {
+            {"total", static_cast<uint32_t>(reportEntries_.size())},
+            {"passed", 0},
+            {"failed", 0},
+            {"skipped", 0},
+            {"not_tested", 0}
+        };
+        Json results = Json::array();
+        bool hasFailure = false;
+        bool hasIncomplete = false;
+        for (const auto& entry : reportEntries_)
+        {
+            const size_t separator = entry.name.find('.');
+            const std::string module = separator == std::string::npos
+                                           ? entry.name
+                                           : entry.name.substr(0, separator);
+            const std::string name = separator == std::string::npos
+                                         ? ""
+                                         : entry.name.substr(separator + 1);
+            const std::string status = jsonStatusName(entry.status);
+            const char* summaryKey = status == "pass" ? "passed" :
+                                     status == "fail" ? "failed" :
+                                     status == "skipped" ? "skipped" : "not_tested";
+            summary[summaryKey] = summary[summaryKey].get<uint32_t>() + 1;
+            hasFailure = hasFailure || entry.status == ReportStatus::Fail;
+            hasIncomplete = hasIncomplete || entry.status == ReportStatus::Skipped ||
+                            entry.status == ReportStatus::NotTested;
+
+            Json result = {
+                {"module", module},
+                {"name", name},
+                {"kind", entry.isEvent ? "event" : "method"},
+                {"status", status}
+            };
+            if (!entry.details.empty())
+            {
+                result["details"] = entry.details;
+            }
+            results.push_back(std::move(result));
+        }
+
+        const std::string generatedAt = utcTimestamp();
+        const Json report = {
+            {"schema_version", "1.0.0"},
+            {"report_type", "firebolt-native-test-report"},
+            {"generated_at", generatedAt},
+            {"application", {
+                {"name", "firebolt-test-app"},
+                {"version", PROJECT_VERSION},
+                {"cpp_client_version", Firebolt::Version::String}
+            }},
+            {"summary", summary},
+            {"overall_status", hasFailure ? "fail" : (hasIncomplete ? "incomplete" : "pass")},
+            {"results", results}
+        };
+
+        const char* configuredPath = std::getenv("FIREBOLT_TEST_REPORT_PATH");
+        std::string reportPath = "/tmp/firebolt-test-report.json";
+        if (configuredPath && configuredPath[0] != '\0')
+        {
+            const std::string configuredName(configuredPath);
+            const bool invalidName = configuredName.find("..") != std::string::npos ||
+                                     configuredName.find('/') != std::string::npos ||
+                                     configuredName.find('\\') != std::string::npos;
+            if (invalidName)
+            {
+                WARN("Ignoring unsafe FIREBOLT_TEST_REPORT_PATH value; using default report path");
+            }
+            else
+            {
+                reportPath = "/tmp/" + configuredName;
+            }
+        }
+        std::ofstream reportFile(reportPath, std::ios::trunc);
+        if (!reportFile)
+        {
+            WARN("Failed to open JSON test report path: {}", reportPath);
+            return;
+        }
+        reportFile << report.dump(2) << std::endl;
+        if (!reportFile)
+        {
+            WARN("Failed while writing JSON test report: {}", reportPath);
+            return;
+        }
+        INFO("JSON test report written to {}", reportPath);
     }
 
     /**
@@ -359,7 +813,8 @@ inline std::ostream& operator<<(std::ostream& os, AppState state)
 //   FIREBOLT_VERSION_9:   Firebolt 8 base modules + Firebolt 9 modules (default)
 //   FIREBOLT_VERSION_ALL: All modules across all Firebolt versions
 // ---------------------------------------------------------------------------
-static std::vector<std::unique_ptr<TestModuleBase>> buildModuleList(fireboltVersion version)
+static std::vector<std::unique_ptr<TestModuleBase>> buildModuleList(fireboltVersion version,
+                                                                    DeviceProfile profile)
 {
     std::vector<std::unique_ptr<TestModuleBase>> modules;
 
@@ -373,9 +828,9 @@ static std::vector<std::unique_ptr<TestModuleBase>> buildModuleList(fireboltVers
     {
         addModule("Accessibility", []() { return std::make_unique<AccessibilityTest>(); });
         addModule("Advertising", []() { return std::make_unique<AdvertisingTest>(); });
-        addModule("Device", [version]() { return std::make_unique<DeviceTest>(version); });
+        addModule("Device", [version, profile]() { return std::make_unique<DeviceTest>(version, profile); });
         addModule("Discovery", []() { return std::make_unique<DiscoveryTest>(); });
-        addModule("Display", []() { return std::make_unique<DisplayTest>(); });
+        addModule("Display", [version, profile]() { return std::make_unique<DisplayTest>(version, profile); });
 #if 0 // This app is running as Firebolt App.
         addModule("Lifecycle", []() { return std::make_unique<LifecycleTest>(); });
 #endif
@@ -390,9 +845,10 @@ static std::vector<std::unique_ptr<TestModuleBase>> buildModuleList(fireboltVers
     if (version >= FIREBOLT_VERSION_9)
     {
         addModule("Actions", []() { return std::make_unique<ActionsTest>(); });
+        addModule("Audio", [profile]() { return std::make_unique<AudioTest>(profile); });
         addModule("SpeechSynthesis", []() { return std::make_unique<SpeechSynthesisTest>(); });
         addModule("Stats", []() { return std::make_unique<StatsTest>(); });
-        addModule("VideoOutput", []() { return std::make_unique<VideoOutputTest>(); });
+        addModule("VideoOutput", [profile]() { return std::make_unique<VideoOutputTest>(FIREBOLT_VERSION_ALL, profile); });
     }
 
     INFO("TMT: module list build complete, total modules={}", modules.size());
@@ -436,7 +892,9 @@ static void runAutoModeDeferredUnsubscribeCleanup(std::vector<std::unique_ptr<Te
                 continue;
             }
             std::cout << "--- " << m << " ---" << std::endl;
+            progressController.beginReportTest(m);
             mod->runMethod(m);
+            progressController.endReportTest();
         }
     }
     //Print the failures if any
@@ -448,6 +906,8 @@ static void runAutoModeDeferredUnsubscribeCleanup(std::vector<std::unique_ptr<Te
         }
     }
     autoDeferredCleanupDone = true;
+
+    progressController.addDisplayStatus("Finished, press EXIT trigger key to End.");
 }
 
 /**
@@ -463,6 +923,7 @@ static void runAutoMode(std::vector<std::unique_ptr<TestModuleBase>>& modules,
                         ThunderWSJRPC& thunderClient,
                         std::atomic<bool>& exitRequested)
 {
+    progressController.addDisplayStatus("Starting Module based tests.");
     const auto isDeferredCleanupMethod = [](const std::string& methodName) {
         static constexpr const char* kUnsubscribeSuffix = ".unsubscribe";
         static constexpr const char* kUnsubscribeAllSuffix = ".unsubscribeAll";
@@ -475,6 +936,23 @@ static void runAutoMode(std::vector<std::unique_ptr<TestModuleBase>>& modules,
                 methodName.compare(methodLen - unsubscribeAllLen, unsubscribeAllLen, kUnsubscribeAllSuffix) == 0);
     };
 
+    for (const auto& mod : modules)
+    {
+        for (const auto& method : mod->methods())
+        {
+            progressController.registerReportTest(method);
+            static constexpr std::string_view kSubscribeSuffix = ".subscribe";
+            if (method.size() >= kSubscribeSuffix.size() &&
+                method.compare(method.size() - kSubscribeSuffix.size(),
+                               kSubscribeSuffix.size(), kSubscribeSuffix) == 0)
+            {
+                progressController.registerReportTest(
+                    method.substr(0, method.size() - kSubscribeSuffix.size()), true);
+            }
+        }
+    }
+
+    bool interrupted = false;
     for (auto& mod : modules)
     {
         const std::string& modName = mod->name();
@@ -490,7 +968,8 @@ static void runAutoMode(std::vector<std::unique_ptr<TestModuleBase>>& modules,
         {
             if (exitRequested.load(std::memory_order_acquire)) {
                 INFO("TMT: exit requested, stopping auto mode execution.");
-                return;
+                interrupted = true;
+                break;
             }
             if (isDeferredCleanupMethod(m))
             {
@@ -498,30 +977,33 @@ static void runAutoMode(std::vector<std::unique_ptr<TestModuleBase>>& modules,
                 continue;
             }
             std::cout << "--- " << m << " ---" << std::endl;
+            progressController.beginReportTest(m);
             mod->runMethod(m);
+            progressController.endReportTest();
             const auto currentSleep = (m.find("subscribe") != std::string::npos) ? kSleepDefault : modDefaultSleep;
             std::this_thread::sleep_for(currentSleep);
         }
+        if (interrupted)
+        {
+            break;
+        }
     }
     // Simulate TestModules through thunder calls.
-    if (!thunderClient.get_uri().empty()) {
-        char* deviceTypeEnv = std::getenv("PROFILE");
-        bool isStb = true;
-        if (deviceTypeEnv) {
-            std::string deviceTypeStr(deviceTypeEnv);
-            isStb = (deviceTypeStr == "stb" || deviceTypeStr == "STB");
-            INFO("Detected device type from PROFILE env var: {}, isStb={}", deviceTypeStr, isStb);
-        } else {
-            INFO("PROFILE environment variable not set, defaulting to STB Profile.");
-        }
+    if (!interrupted && !thunderClient.get_uri().empty()) {
+        const DeviceProfile profile = parseDeviceProfile(std::getenv("PROFILE"));
+        const bool isStb = profile != DeviceProfile::Tv;
+        INFO("Detected device profile from PROFILE: {}, isStb={}",
+             deviceProfileToString(profile), isStb);
         INFO("Starting Thunder tests with URI: {}", thunderClient.get_uri());
+        progressController.addDisplayStatus("Starting Thunder based tests.");
         std::this_thread::sleep_for(std::chrono::seconds(5));
         thunderClient.start_thunder_tests(exitRequested, isStb);
-    } else {
+    } else if (!interrupted) {
         INFO("Thunder client URI is empty - skipping Thunder tests. THUNDER_ACCESS env var must be set.");
     }
     // Trigger auto mode deferred cleanup after all other methods have been executed.
     runAutoModeDeferredUnsubscribeCleanup(modules, progressController);
+    progressController.printTestReport();
 }
 
 /**
@@ -743,6 +1225,7 @@ int main(void)
                         // do not call updateProgress() if progressPercentage is -1.0f, which indicates shutdown.
                         if (0.0f <= progressPercentage) {
                             app->updateProgress(progressPercentage, failDetected);
+                            app->updateStatuses(PC.displayStatuses());
                         }
                     }
                 }
@@ -770,7 +1253,9 @@ int main(void)
             SetTestProgressTracker(&PC);
 
             INFO("TMT: building module list for Firebolt version {}", static_cast<int>(appConfig.fireboltVersion));
-            auto testModules = buildModuleList(appConfig.fireboltVersion);
+            const DeviceProfile profile = parseDeviceProfile(std::getenv("PROFILE"));
+            INFO("TMT: device profile = {}", deviceProfileToString(profile));
+            auto testModules = buildModuleList(appConfig.fireboltVersion, profile);
             int totalSteps = 0;
             int eventCount = 0;
             for (const auto& mod : testModules) {

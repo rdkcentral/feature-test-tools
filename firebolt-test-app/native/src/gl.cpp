@@ -31,9 +31,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <iostream>
 #include <mutex>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -167,6 +167,9 @@ struct AppContext {
     std::atomic<uint32_t> current_utf32{ 0 };
     std::atomic<float> progress_percentage{0.0f};
     std::atomic<int> progress_color{ static_cast<int>(ProgressBarPalette::VibrantLime) };
+    static constexpr size_t max_status_lines = 14;
+    std::mutex status_mutex;
+    std::deque<std::string> status_lines;
 
     int wakeEventFd = -1;
     int waylandFd = -1;
@@ -191,44 +194,6 @@ struct AppContext {
     GLuint main_quad_vao_id = 0;                 // Tracks background quad channel arrays
     bool text_pipeline_initialized = false;
 };
-
-/**
- * @brief Formats a keycode and optional UTF-32 value into a human-readable string.
- * @param keycode The evdev keycode to format.
- * @param utf32 The optional UTF-32 value associated with the keycode.
- * @param showevdev If true, includes the evdev keycode in the output string
- * @return A formatted string representing the keycode and UTF-32 value.
- */
-static std::string format_key_display(uint32_t keycode, uint32_t utf32, bool showevdev = false)
-{
-    if (keycode == 0) {
-        return "?";
-    }
-
-    if (utf32 >= 0x20 && utf32 <= 0x7E) {
-        std::string out;
-        out.reserve(10);
-        out.push_back('\'');
-        out.push_back(static_cast<char>(utf32));
-        out.push_back('\'');
-        if (showevdev) {
-            out.push_back(' ');
-            out += std::to_string(keycode);
-        }
-        return out;
-    }
-
-    if (utf32 != 0) {
-        std::ostringstream os;
-        os << "U+" << std::uppercase << std::hex << utf32 << std::dec;
-        if (showevdev) {
-            os << ' ' << keycode;
-        }
-        return os.str();
-    }
-
-    return std::to_string(keycode);
-}
 
 /**
  * @brief Ensures that the run wake signal is created.
@@ -497,28 +462,11 @@ bool init_gles_pipeline(AppContext* app)
         "       if (uv.x < split_x + 4.0) {\n"
         "           finalColor = vec3(0.12, 0.16, 0.26);\n"
         "       }\n"
-        "       // Establish display boundaries matching Cairo padding limits\n"
-        "       float right_width = u_resolution.x - split_x;\n"
-        "       float box_size = min(520.0, max(100.0, right_width - 24.0));\n"
-        "       vec2 box_center = vec2(split_x + right_width * 0.5, u_resolution.y * 0.5);\n"
-        "       // Repositioned central box bounds slightly higher to allow room for the progress bar\n"
-        "       vec2 box_min = box_center - vec2(box_size * 0.5, box_size * 0.5 + 40.0);\n"
-        "       vec2 box_max = box_center + vec2(box_size * 0.5, box_size * 0.5 - 40.0);\n"
-        "       // Structural container filling pass loops\n"
-        "       if (uv.x > box_min.x && uv.x < box_max.x && uv.y > box_min.y && uv.y < box_max.y) {\n"
-        "           finalColor = vec3(0.11, 0.14, 0.24);\n"
-        "           // Generate 6px Cyan Highlight stroke borders\n"
-        "           if (uv.x < box_min.x + 6.0 || uv.x > box_max.x - 6.0 ||\n"
-        "               uv.y < box_min.y + 6.0 || uv.y > box_max.y - 6.0) {\n"
-        "               finalColor = vec3(0.0, 0.70, 0.95);\n"
-        "           }\n"
-        "       }\n"
         "       // Hardware accelerated progress bar rendering logic\n"
-        "       // Align layout positions dynamically under the primary container box\n"
-        "       float bar_y_top = box_max.y + 50.0;\n"
-        "       float bar_y_bottom = bar_y_top + 32.0;\n" // 32px bar thickness height
-        "       float bar_left = box_min.x;\n"
-        "       float bar_right = box_max.x;\n"
+        "       float bar_y_top = u_resolution.y - 270.0;\n"
+        "       float bar_y_bottom = bar_y_top + 32.0;\n"
+        "       float bar_left = split_x + 24.0;\n"
+        "       float bar_right = u_resolution.x - 24.0;\n"
         "       float bar_total_width = bar_right - bar_left;\n"
         "       if (uv.x > bar_left && uv.x < bar_right && uv.y > bar_y_top && uv.y < bar_y_bottom) {\n"
         "           finalColor = vec3(0.11, 0.14, 0.24); // Inner background track clear color\n"
@@ -984,17 +932,54 @@ static bool present_prepared_frame(AppContext* app, const PreparedFrame& frame, 
         // Shift calculations to match the new 65% split position layout
         double split_ratio = 0.65;
         double split_x = frame.width * split_ratio;
-        double right_width = frame.width - split_x;
 
-        // Repositioned: Recalculate alignments inside the narrower right quadrant width
-        float label_x = static_cast<float>(split_x + (right_width * 0.5f) - 135.0f);
-        float code_x  = static_cast<float>(split_x + (right_width * 0.5f) - 50.0f);
+        const float statusX = static_cast<float>(split_x + 28.0f);
+        draw_gpu_text_string(app, "TEST STATUS", statusX,
+                             static_cast<float>(frame.height * 0.06f),
+                             0.55f, 1.0f, 1.0f, 1.0f);
 
-        // Shift text placement slightly higher to match the repositioned container box center
-        draw_gpu_text_string(app, "LAST KEYCODE", label_x, static_cast<float>(frame.height * 0.36f), 0.65f, 1.0f, 1.0f, 1.0f);
-
-        std::string code_str = format_key_display(frame.keycode, frame.utf32);
-        draw_gpu_text_string(app, code_str, code_x, static_cast<float>(frame.height * 0.51f), 1.2f, 0.0f, 0.70f, 0.95f);
+        std::deque<std::string> statusLines;
+        {
+            std::lock_guard<std::mutex> lock(app->status_mutex);
+            statusLines = app->status_lines;
+        }
+        constexpr float firstLineY = 0.14f;
+        constexpr float lineHeight = 44.0f;
+        constexpr float statusScale = 0.30f;
+        constexpr size_t maxStatusCharacters = 72;
+        for (size_t index = 0; index < statusLines.size(); ++index)
+        {
+            std::string status = statusLines[index];
+            if (status.size() > maxStatusCharacters)
+            {
+                status.resize(maxStatusCharacters - 3);
+                status += "...";
+            }
+            float red = 0.0f;
+            float green = 0.70f;
+            float blue = 0.95f;
+            if (status.rfind("PASS ", 0) == 0)
+            {
+                red = 0.157f;
+                green = 0.929f;
+                blue = 0.129f;
+            }
+            else if (status.rfind("FAIL ", 0) == 0)
+            {
+                red = 0.95f;
+                green = 0.20f;
+                blue = 0.20f;
+            }
+            draw_gpu_text_string(app,
+                                 status,
+                                 statusX,
+                                 static_cast<float>(frame.height * firstLineY) +
+                                     static_cast<float>(index) * lineHeight,
+                                 statusScale,
+                                 red,
+                                 green,
+                                 blue);
+        }
 
         glDisable(GL_BLEND);
     }
@@ -1717,6 +1702,20 @@ void GlApp::updateProgress(float percentage, bool changeColor)
     if (changeColor) {
         m_ctx->progress_color.store(static_cast<int>(ProgressBarPalette::ElectricRed),
                                     std::memory_order_release);
+    }
+    signal_run_loop(m_ctx);
+}
+
+void GlApp::updateStatuses(const std::vector<std::string>& statuses)
+{
+    if (!m_ctx) return;
+    {
+        std::lock_guard<std::mutex> lock(m_ctx->status_mutex);
+        m_ctx->status_lines.clear();
+        const auto first = statuses.size() > AppContext::max_status_lines
+                               ? statuses.end() - static_cast<std::ptrdiff_t>(AppContext::max_status_lines)
+                               : statuses.begin();
+        m_ctx->status_lines.assign(first, statuses.end());
     }
     signal_run_loop(m_ctx);
 }

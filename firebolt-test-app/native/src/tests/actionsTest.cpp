@@ -125,6 +125,8 @@ ActionsTest::ActionsTest()
     // Auto mode will only execute the unsubscribe when teardown is triggered.
     methods_.push_back("Actions.onIntent.subscribe");
     methods_.push_back("Actions.onIntent.unsubscribe");
+    methods_.push_back("Actions.onIntentChanged.subscribe");
+    methods_.push_back("Actions.onIntentChanged.unsubscribe");
     methods_.push_back("Actions.unsubscribeAll");
     methods_.push_back("Actions.intent");
     methods_.push_back("Actions.start");
@@ -188,26 +190,29 @@ void ActionsTest::runMethod(const std::string& method)
             reportStepCompletion(true);
         }
     }
-    else if (method == "Actions.onIntent.subscribe")
+    else if (method == "Actions.onIntent.subscribe" || method == "Actions.onIntentChanged.subscribe")
     {
-        if (onIntentSubId_ != 0)
+        const bool useChangedAlias = method == "Actions.onIntentChanged.subscribe";
+        auto& subscriptionId = useChangedAlias ? onIntentChangedSubId_ : onIntentSubId_;
+        if (subscriptionId != 0)
         {
             // Already subscribed, drop to avoid duplicate subscriptions.
             return;
         }
 
-        auto r = IFireboltAccessor::Instance()
-                    .ActionsInterface()
-                    .subscribeOnIntentChanged([this](const Intent& intent) {
+        const std::string eventName = useChangedAlias ? "onIntentChanged" : "onIntent";
+        auto makeCallback = [this, eventName]() {
+            return [this, eventName](const Intent& intent) {
                         Json eventResponse;
                         std::string schemaError;
                         if (!toIntentResponseJson(intent, eventResponse, schemaError))
                         {
-                            std::cout << "  [ERROR] Invalid onIntent event: " << schemaError << std::endl;
-                            reportEventValidationFailure("onIntent", schemaError);
+                            std::cout << "  [ERROR] Invalid " << eventName << " event: "
+                                      << schemaError << std::endl;
+                            reportEventValidationFailure(eventName, schemaError);
                             return;
                         }
-                        printIntentSummary(eventResponse, "  [EVENT] onIntent");
+                        printIntentSummary(eventResponse, "  [EVENT] " + eventName);
                         // Invoke related method to confirm what is the current state of the intent.
                         auto r2 = IFireboltAccessor::Instance()
                                         .ActionsInterface()
@@ -218,47 +223,62 @@ void ActionsTest::runMethod(const std::string& method)
                             if (!toIntentResponseJson(*r2, queryResponse, schemaError))
                             {
                                 std::cout << "  [ERROR] Invalid Actions.intent response: " << schemaError << std::endl;
-                                reportEventValidationFailure("onIntent", schemaError);
+                                reportEventValidationFailure(eventName, schemaError);
                                 return;
                             }
                             printIntentSummary(queryResponse, "  Querying Actions.intent");
                             if (eventResponse["intentId"] != queryResponse["intentId"] ||
                                 eventResponse["intent"] != queryResponse["intent"])
                             {
-                                std::cout << "  [ERROR] onIntent event intentId does not match Actions.intent query response." << std::endl;
-                                reportEventValidationFailure("onIntent", "Mismatch event payload != query response.");
+                                std::cout << "  [ERROR] " << eventName
+                                          << " event payload does not match Actions.intent query response."
+                                          << std::endl;
+                                reportEventValidationFailure(eventName,
+                                                             "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess(eventName);
                                 reportStepCompletion();
                             }
                         }
-                    });
+                        else
+                        {
+                            reportEventValidationQueryFailure(eventName, "Actions.intent query failed.");
+                        }
+                    };
+        };
+
+        auto& actions = IFireboltAccessor::Instance().ActionsInterface();
+        auto r = useChangedAlias ? actions.subscribeOnIntentChanged(makeCallback())
+                                 : actions.subscribeOnIntent(makeCallback());
         if (checkResult(r, method))
         {
-            onIntentSubId_ = *r;
-            std::cout << "  Subscribed. Subscription ID: " << onIntentSubId_ << std::endl;
+            subscriptionId = *r;
+            std::cout << "  Subscribed. Subscription ID: " << subscriptionId << std::endl;
             reportStepCompletion();
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
         }
     }
-    else if (method == "Actions.onIntent.unsubscribe")
+    else if (method == "Actions.onIntent.unsubscribe" || method == "Actions.onIntentChanged.unsubscribe")
     {
-        if (onIntentSubId_ == 0)
+        const bool useChangedAlias = method == "Actions.onIntentChanged.unsubscribe";
+        auto& subscriptionId = useChangedAlias ? onIntentChangedSubId_ : onIntentSubId_;
+        if (subscriptionId == 0)
         {
-            std::cout << "  [WARN] No active Actions.onIntent subscription. Subscribe first."
+            std::cout << "  [WARN] No active " << method << " subscription. Subscribe first."
                       << std::endl;
             reportStepCompletion(true);
             return;
         }
 
-        std::cout << "  Unsubscribing ID: " << onIntentSubId_ << std::endl;
+        std::cout << "  Unsubscribing ID: " << subscriptionId << std::endl;
         auto r = IFireboltAccessor::Instance()
                      .ActionsInterface()
-                     .unsubscribe(onIntentSubId_);
+                     .unsubscribe(subscriptionId);
         if (checkResult(r, method))
         {
-            onIntentSubId_ = 0;
+            subscriptionId = 0;
             reportStepCompletion();
         } else {
             // Report step completion with failure if the call failed.
@@ -269,6 +289,7 @@ void ActionsTest::runMethod(const std::string& method)
     {
         IFireboltAccessor::Instance().ActionsInterface().unsubscribeAll();
         onIntentSubId_ = 0;
+        onIntentChangedSubId_ = 0;
         std::cout << "  Unsubscribed from all Actions events." << std::endl;
         reportStepCompletion();
     }

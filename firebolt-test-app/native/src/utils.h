@@ -104,6 +104,18 @@ typedef enum fireboltVersion
     FIREBOLT_VERSION_ALL = 9 // Need to increment when new versions are added.
 } fireboltVersion_t;
 
+enum class DeviceProfile
+{
+    Unknown,
+    Stb,
+    Ott,
+    Tv
+};
+
+DeviceProfile parseDeviceProfile(const char* profile);
+const char* deviceProfileToString(DeviceProfile profile);
+bool isExternalDisplayProfile(DeviceProfile profile);
+
 struct AppConfig
 {
     bool autoRun      = false; // skip interactive prompts, use defaults
@@ -184,10 +196,19 @@ public:
 
     /// Report one step completed. Set failDetected=true if the step failed.
     virtual void reportStepCompleted(bool failDetected = false) = 0;
+    virtual void reportStepSkipped(const std::string& details = {}) = 0;
+    virtual void reportEventProgressCompleted(const std::string& eventName, bool failed = false) = 0;
 
     /// Report a validation failure detected in event handlers or callbacks.
     /// This flags a failure and should advance progress to avoid stalling auto-run on mismatches.
     virtual void reportValidationFailure(const std::string& details) = 0;
+
+    virtual void beginReportTest(const std::string& testName) = 0;
+    virtual void endReportTest() = 0;
+    virtual void reportEventResult(const std::string& eventName, bool failed,
+                                   const std::string& details = {}) = 0;
+    virtual void reportEventSkipped(const std::string& eventName,
+                                    const std::string& details = {}) = 0;
 };
 
 /// Get the global test progress tracker instance (set by main application).
@@ -268,13 +289,47 @@ protected:
         }
     }
 
+    void reportStepSkip(const std::string& details) const
+    {
+        if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
+            tracker->reportStepSkipped(details);
+        }
+    }
+
+    void reportEventValidationSuccess(const std::string& eventName) const
+    {
+        if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
+            tracker->reportEventResult(name_ + "." + eventName, false);
+            tracker->reportEventProgressCompleted(name_ + "." + eventName, false);
+        }
+    }
+
+    void reportEventSkip(const std::string& eventName, const std::string& details) const
+    {
+        if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
+            tracker->reportEventSkipped(name_ + "." + eventName, details);
+        }
+    }
+
+    void reportEventValidationQueryFailure(const std::string& eventName,
+                                           const std::string& details) const
+    {
+        if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
+            tracker->reportEventResult(name_ + "." + eventName, true, details);
+            tracker->reportEventProgressCompleted(name_ + "." + eventName, true);
+        }
+    }
+
     /// Helper to report validation failures detected in event handlers or callbacks.
     /// Use this when an event handler detects a mismatch without incrementing progress.
     /// Example: event value doesn't match query response.
     void reportEventValidationFailure(const std::string& eventName, const std::string& details) const
     {
         if (ITestProgressTracker* tracker = GetTestProgressTracker(); tracker != nullptr) {
-            tracker->reportValidationFailure(name_ + "." + eventName + ": " + details);
+            const std::string fullEventName = name_ + "." + eventName;
+            tracker->reportEventResult(fullEventName, true, details);
+            tracker->reportEventProgressCompleted(fullEventName, true);
+            tracker->reportValidationFailure(fullEventName + ": " + details);
         }
     }
 

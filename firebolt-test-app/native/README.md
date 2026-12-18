@@ -75,8 +75,8 @@ The native app depends on the following system and CMake packages:
 |---|---|
 | **CMake ≥ 3.13** | |
 | **C++17 compiler** | GCC 7+ or Clang 5+ |
-| **FireboltClient ≥ 0.7.1** installed | Build from [firebolt-cpp-client](https://github.com/rdkcentral/firebolt-cpp-client) |
-| **FireboltTransport** installed | Bundled from [firebolt-cpp-client](https://github.com/rdkcentral/firebolt-cpp-transport) |
+| **FireboltClient ≥ 0.8.0** installed | Build from [firebolt-cpp-client](https://github.com/rdkcentral/firebolt-cpp-client) |
+| **FireboltTransport ≥ 1.1.14** installed | Discovered by the FireboltClient CMake package; build from [firebolt-cpp-transport](https://github.com/rdkcentral/firebolt-cpp-transport) |
 | **nlohmann-json** installed | Used for JSON input/response validation in tests |
 | **OpenSSL ≥ 3.0** | Required for secure WebSocket transport (libssl, libcrypto) |
 | **websocketpp** | Required for WebSocket communication |
@@ -219,11 +219,12 @@ The app tests all accessible Firebolt modules supported by the runtime version. 
 | Module | Methods / Events |
 |---|---|
 | `Accessibility` | `audioDescription`, `closedCaptionsSettings`, `highContrastUI`, `voiceGuidanceSettings`, `onAudioDescriptionChanged`, `onClosedCaptionsSettingsChanged`, `onHighContrastUIChanged`, `onVoiceGuidanceSettingsChanged`, `unsubscribeAll` |
-| `Actions` *v9+* | `intent` (serialized JSON payload), `start` (validated JSON with a non-empty `action` and optional object `context`), `onIntent` |
+| `Actions` *v9+* | `intent` (serialized JSON payload), `start` (validated JSON with a non-empty `action` and optional object `context`), `onIntent`, `onIntentChanged` compatibility alias |
 | `Advertising` | `advertisingId` |
-| `Device` | `chipsetId`, `hdr`, `timeInActiveState`, `uid`, `uptime`, `onHdrChanged`, `unsubscribeAll`, `deviceClass` *(v9+)*, `dolbyAtmosExperienceAvailable` *(v9+)*, `onDolbyAtmosExperienceAvailableChanged` *(v9+)*, `osName` *(v9+)*, `setOsName` *(v9+)*, `osVersion` *(v9+)*, `setOsVersion` *(v9+)*, `firmware` *(v9+)*, `name` *(v9+)*, `onNameChanged` *(v9+)* |
+| `Audio` *v9+* | `volume`, `mute`, `onVolumeChanged`, `onMuteChanged`, `unsubscribeAll` |
+| `Device` | `chipsetId`, `hdr`, `timeInActiveState`, `uid`, `uptime`, `onHdrChanged`, `unsubscribeAll`, `deviceClass` *(v9+)*, `dolbyAtmosExperienceAvailable` *(v9+)*, `onDolbyAtmosExperienceAvailableChanged` *(v9+)*, `osName` *(v9+)*, `setOsName` *(v9+)*, `osVersion` *(v9+)*, `setOsVersion` *(v9+)*, `firmware` *(v9+)*, `name` *(v9+)*, `onNameChanged` *(v9+)*, `brandName` *(v9+)* |
 | `Discovery` | `watched`, `watchedV2` |
-| `Display` | `size`, `maxResolution`, `edid` |
+| `Display` | `size`, `maxResolution`, `edid`, `connected` *(v9+)*, `onConnectedChanged` *(v9+)*, `unsubscribeAll` *(v9+)* |
 | `Localization` | `country`, `preferredAudioLanguages`, `presentationLanguage`, `onCountryChanged`, `onPreferredAudioLanguagesChanged`, `onPresentationLanguageChanged`, `unsubscribeAll`, `timeZone` *(v9+)*, `onTimeZoneChanged` *(v9+)* |
 | `Metrics` | `ready`, `signIn`, `signOut`, `startContent`, `stopContent`, `page`, `error`, `mediaLoadStart`, `mediaPlay`, `mediaPlaying`, `mediaPause`, `mediaWaiting`, `mediaSeeking`, `mediaSeeked`, `mediaRateChanged`, `mediaRenditionChanged`, `mediaEnded`, `event`, `appInfo` |
 | `Network` | `connected`, `onConnectedChanged` |
@@ -232,6 +233,33 @@ The app tests all accessible Firebolt modules supported by the runtime version. 
 | `Stats` *v9+* | `memoryUsage` |
 | `TextToSpeech` | `speak`, `getSpeechState`, `listVoices`, `pause`, `resume`, `cancel`, `onSpeechStart`, `onSpeechPause`, `onSpeechResume`, `onWillSpeak`, `onSpeechComplete`, `onSpeechInterrupted`, `onNetworkError`, `onPlaybackError`, `unsubscribeAll` |
 | `VideoOutput` *v9+* | `resolution`, `hdcp`, `cecState`, `refreshRate`, `colorDepth`, `colorFormat`, `colorimetry`, `dynamicRange`, `quantizationRange`, `onResolutionChanged`, `onHdcpChanged`, `onCecStateChanged`, `onRefreshRateChanged`, `unsubscribeAll` |
+
+After auto mode and deferred cleanup complete, the app keeps the console report and writes a JSON artifact to `/tmp/firebolt-test-report.json`.
+
+Set `FIREBOLT_TEST_REPORT_PATH` to override the destination.
+
+#### Sample report format:
+
+```json
+{
+  "schema_version": "1.0.0",
+  "report_type": "firebolt-native-test-report",
+  "generated_at": "2026-12-17T12:00:00Z",
+  "application": { "name": "firebolt-test-app", "version": "2.0.abc123", "cpp_client_version": "0.8.0" },
+  "summary": { "total": 2, "passed": 1, "failed": 0, "skipped": 0, "not_tested": 1 },
+  "overall_status": "incomplete",
+  "results": [
+    { "module": "Audio", "name": "volume", "kind": "method", "status": "pass" },
+    { "module": "Audio", "name": "onVolumeChanged", "kind": "event", "status": "not_tested" }
+  ]
+}
+```
+
+Refer to [report-schema](report-schema.json) for format details.
+
+### Device-profile validation
+
+Set `PROFILE` to `STB`, `OTT`, or `TV` in `env` to fine-tune the test results which are deviceClass dependent.
 
 ### Disabled by design
 
