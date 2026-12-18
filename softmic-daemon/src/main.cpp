@@ -310,14 +310,28 @@ struct OciConfigJson : public WPEFramework::Core::JSON::Container {
 };
 
 struct LifecycleNotification : public WPEFramework::Core::JSON::Container {
-    LifecycleNotification() {
-        Add(_T("appId"), &app_id);
-        Add(_T("appInstanceId"), &app_instance_id);
-        Add(_T("newLifecycleState"), &new_state);
+    LifecycleNotification() { Init(); }
+    LifecycleNotification(const LifecycleNotification& other)
+        : WPEFramework::Core::JSON::Container(),
+          app_id(other.app_id),
+          app_instance_id(other.app_instance_id),
+          new_state(other.new_state) { Init(); }
+    LifecycleNotification& operator=(const LifecycleNotification& other) {
+        app_id = other.app_id;
+        app_instance_id = other.app_instance_id;
+        new_state = other.new_state;
+        return *this;
     }
     WPEFramework::Core::JSON::String app_id;
     WPEFramework::Core::JSON::String app_instance_id;
     WPEFramework::Core::JSON::String new_state;
+
+ private:
+    void Init() {
+        Add(_T("appId"), &app_id);
+        Add(_T("appInstanceId"), &app_instance_id);
+        Add(_T("newLifecycleState"), &new_state);
+    }
 };
 
 struct LoadedAppJson : public WPEFramework::Core::JSON::Container {
