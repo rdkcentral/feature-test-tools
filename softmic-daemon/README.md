@@ -502,6 +502,10 @@ By default, the recipe generates a development TLS identity. A release or
 shared-device build can instead provide both `server.crt` and `server.key` through
 `SRC_URI`; the recipe rejects missing or mismatched credentials.
 
+The daemon only starts on a community development image: `/etc/device.properties`
+must contain `COMMUNITY_BUILDS=true` and `BUILD_TYPE=dev`. Otherwise it exits
+successfully without opening either listener.
+
 Start or inspect the packaged service:
 
 ```sh

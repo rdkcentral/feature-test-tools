@@ -83,7 +83,8 @@ constexpr auto kSnapshotRetryDelay = std::chrono::milliseconds(200);
 constexpr char kLifecycleCallsign[] = "org.rdk.LifecycleManager.1";
 constexpr char kAppManagerCallsign[] = "org.rdk.AppManager.1";
 
-volatile std::sig_atomic_t g_running = 1;
+static_assert(std::atomic<std::sig_atomic_t>::is_always_lock_free, "The signal handler requires a lock-free stop flag");
+std::atomic<std::sig_atomic_t> g_running{1};
 
 struct AppConfig {
     std::string app_id;
@@ -1017,15 +1018,18 @@ int AppCallback(lws* wsi, enum lws_callback_reasons reason, void* /*user*/, void
             break;
         }
         case LWS_CALLBACK_RECEIVE: {
-            if (lws_frame_is_binary(wsi) == 0 && in != nullptr && len > 0) {
+            if (lws_frame_is_binary(wsi) == 0 && (in != nullptr || len == 0)) {
                 std::lock_guard<std::mutex> lock(app->mutex);
-                if (app->sync_request_buffer.size() >= kMaxSyncRequestBytes ||
-                    len > kMaxSyncRequestBytes - app->sync_request_buffer.size()) {
+                if (len > kMaxSyncRequestBytes - app->sync_request_buffer.size()) {
                     app->sync_request_buffer.clear();
-                    log_error("Oversized SYNC_REQ text frame for app " << app->config.app_id);
+                    log_error("Oversized SYNC_REQ text message for app " << app->config.app_id);
                     return -1;
                 }
-                app->sync_request_buffer.append(static_cast<const char*>(in), len);
+                if (len > 0) {
+                    app->sync_request_buffer.append(static_cast<const char*>(in), len);
+                } else if (app->sync_request_buffer.empty()) {
+                    break;
+                }
 
                 if (lws_remaining_packet_payload(wsi) != 0 || lws_is_final_fragment(wsi) == 0) {
                     break;
