@@ -256,6 +256,18 @@ void SetUpstreamConnected(SharedState& state, bool connected)
     log_debug("Upstream connection state changed to " << (connected ? "connected" : "disconnected"));
 }
 
+void ClearActiveRouteLocked(SharedState& state)
+{
+    const bool changed = !state.active_app_id.empty() || !state.active_instance_id.empty();
+    state.active_app_id.clear();
+    state.active_instance_id.clear();
+    ++state.lifecycle_events;
+    if (changed) {
+        ++state.epoch;
+        MarkSyncPending(state);
+    }
+}
+
 bool ApplyLifecycleTransitionLocked(SharedState& state,
                                     const std::string& app_id,
                                     const std::string& instance_id,
@@ -518,7 +530,9 @@ class LifecycleWatcher {
                 log_debug("Discarding stale getLoadedApps snapshot; live lifecycle event arrived in flight");
                 return false;
             }
-            if (!found_app_id.empty()) {
+            if (found_app_id.empty()) {
+                ClearActiveRouteLocked(state_);
+            } else {
                 ApplyLifecycleTransitionLocked(state_, found_app_id, found_instance_id, found_state);
             }
         }
@@ -720,25 +734,19 @@ auto ResolveContainerIdentity(const std::string& app_id,
             log_debug("Reading status file: " << (entry.path() / "status"));
             const std::string raw((std::istreambuf_iterator<char>(sf)),
                                   std::istreambuf_iterator<char>());
-            if (raw.find(instance_id) == std::string::npos) {
+            CrunStatusJson status;
+            if (!status.FromString(raw) || status.bundle.Value().find(instance_id) == std::string::npos) {
                 continue;
             }
-            const size_t pid_key = raw.find("\"pid\"");
-            if (pid_key != std::string::npos) {
-                log_debug("Found \"pid\" key in status file");
-                const size_t colon = raw.find(':', pid_key);
-                if (colon != std::string::npos) {
-                    const char* start = raw.c_str() + colon + 1;
-                    char* end = nullptr;
-                    const long parsed_pid = std::strtol(start, &end, 10);
-                    if (end != start && parsed_pid > 0) {
-                        pid = static_cast<pid_t>(parsed_pid);
-                        log_debug("Resolved container PID from /run/rdk/crun: " << pid);
-                        break;
-                    }
-                    log_debug("Failed to parse PID from status file");
-                }
+
+            const uint32_t candidate_pid = status.pid.Value();
+            if (candidate_pid == 0 || candidate_pid > INT32_MAX) {
+                log_debug("Invalid PID in crun status file");
+                continue;
             }
+            pid = static_cast<pid_t>(candidate_pid);
+            log_debug("Resolved container PID from /run/rdk/crun: " << pid);
+            break;
         }
     }
 
@@ -800,7 +808,7 @@ std::optional<pid_t> FindSocketOwnerPid(uint16_t local_port, uint16_t peer_port)
             const std::string target = "socket:[" + std::to_string(inode) + "]";
             std::error_code ec;
             for (const auto& entry : std::filesystem::directory_iterator("/proc", ec)) {
-                if (ec || !entry.is_directory(ec)) {
+                if (!entry.is_directory(ec)) {
                     continue;
                 }
                 const std::string name = entry.path().filename().string();
@@ -809,9 +817,6 @@ std::optional<pid_t> FindSocketOwnerPid(uint16_t local_port, uint16_t peer_port)
                 }
                 const auto fd_dir = entry.path() / "fd";
                 for (const auto& fd_entry : std::filesystem::directory_iterator(fd_dir, ec)) {
-                    if (ec) {
-                        break;
-                    }
                     const auto link = std::filesystem::read_symlink(fd_entry.path(), ec);
                     if (!ec && link.string() == target) {
                         return static_cast<pid_t>(std::stol(name));
@@ -1493,7 +1498,38 @@ int main(int argc, char** argv)
     }
     log_info("LifecycleManager subscription active, Entering main event loop");
 
+    bool lifecycle_recovery = false;
+    auto next_lifecycle_check = std::chrono::steady_clock::now();
+
     while (g_running != 0) {
+        if (std::chrono::steady_clock::now() >= next_lifecycle_check) {
+            next_lifecycle_check = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            const bool lifecycle_plugins_active =
+                IsPluginActivated("org.rdk.LifecycleManager") &&
+                IsPluginActivated("org.rdk.AppManager");
+
+            if (!lifecycle_plugins_active) {
+                if (!lifecycle_recovery) {
+                    log_error("LifecycleManager or AppManager unavailable; clearing active route");
+                    {
+                        std::lock_guard<std::mutex> lock(shared.mutex);
+                        ClearActiveRouteLocked(shared);
+                    }
+                    lifecycle.reset();
+                    lifecycle_recovery = true;
+                }
+            } else if (lifecycle_recovery) {
+                lifecycle = std::make_unique<LifecycleWatcher>(shared);
+                if (lifecycle->Start()) {
+                    log_info("LifecycleManager subscription restored and active route snapshot refreshed");
+                    lifecycle_recovery = false;
+                } else {
+                    lifecycle.reset();
+                    log_error("Lifecycle recovery failed; retrying");
+                }
+            }
+        }
+
         for (auto& app : apps) {
             std::lock_guard<std::mutex> lock(app->mutex);
             if (app->client != nullptr &&
@@ -1501,7 +1537,12 @@ int main(int argc, char** argv)
                 lws_callback_on_writable(app->client);
             }
         }
-        lws_service(context, 0);
+        const int result = lws_service(context, 0);
+        if (result < 0 && g_running != 0) {
+            log_error("libwebsockets service loop failed: " << result);
+            CleanupResources(shared, lifecycle, context);
+            return ERROR_INGRESS;
+        }
     }
 
     log_info("Stopping softmic-daemon");

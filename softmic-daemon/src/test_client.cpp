@@ -186,7 +186,8 @@ int main(int argc, char** argv)
         return ERROR_CONTEXT;
     }
 
-    const std::string host_header = host + ":" + std::to_string(port);
+    const std::string authority_host = host.find(':') == std::string::npos ? host : "[" + host + "]";
+    const std::string host_header = authority_host + ":" + std::to_string(port);
     lws_client_connect_info conn_info {};
     conn_info.context = context;
     conn_info.address = host.c_str();

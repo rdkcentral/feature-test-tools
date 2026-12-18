@@ -61,7 +61,6 @@ target_compile_options(softmic-daemon PRIVATE
 
 target_compile_definitions(softmic-daemon PRIVATE
     PROJECT_VERSION="${SOFTMIC_VERSION}"
-    $<$<BOOL:${SOFTMIC_ENFORCE_EGRESS_PEERS}>:SOFTMIC_ENFORCE_EGRESS_PEERS=1>
 )
 
 target_link_libraries(softmic-daemon PRIVATE
