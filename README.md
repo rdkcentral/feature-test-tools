@@ -13,3 +13,6 @@ Native Firebolt Test App for validating Firebolt functionality. [NativeAppReadMe
 ## 4. App Manager Test App
 Simple COMRPC-based test app to check various App Manager functionalities. Refer to [ReadMe](./ramtapp/README.md) for more details.
 
+## 5. SoftMIC Test Daemon
+Simple soft-mic test daemon for YouTube audio input support. Refer to [ReadMe](./softmic-daemon/README.md) for more details.
+
