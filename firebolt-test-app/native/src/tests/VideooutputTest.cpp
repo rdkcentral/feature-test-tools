@@ -25,12 +25,13 @@
 
 #include <firebolt/firebolt.h>
 #include <iostream>
+#include <optional>
 
 using namespace Firebolt;
 using namespace Firebolt::VideoOutput;
 
-VideoOutputTest::VideoOutputTest(fireboltVersion /* version */)
-    : TestModuleBase("VideoOutput")
+VideoOutputTest::VideoOutputTest(fireboltVersion /* version */, DeviceProfile profile)
+    : TestModuleBase("VideoOutput"), profile_(profile)
 {
     // Keep the event subscriptions at the top of the list so that they are run first in auto mode.
     // Auto mode will only execute the unsubscribe when teardown is triggered.
@@ -54,6 +55,17 @@ VideoOutputTest::VideoOutputTest(fireboltVersion /* version */)
     methods_.push_back("VideoOutput.quantizationRange");
 }
 
+static bool queryDisplayConnected(bool& connected)
+{
+    const auto result = IFireboltAccessor::Instance().DisplayInterface().connected();
+    if (!result)
+    {
+        return false;
+    }
+    connected = *result;
+    return true;
+}
+
 void VideoOutputTest::runMethod(const std::string& method)
 {
     std::cout << "[VideoOutput] Running: " << method << std::endl;
@@ -64,7 +76,20 @@ void VideoOutputTest::runMethod(const std::string& method)
         if (checkResult(r, method))
         {
             std::cout << "  resolution: " << r->width << "x" << r->height << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && (r->width == 0 || r->height == 0)) ||
+                                 (connectedKnown && !connected && (r->width != 0 || r->height != 0));
+            if (invalid)
+            {
+                std::cout << "  [ERROR] resolution violates PROFILE="
+                          << deviceProfileToString(profile_) << " display rules." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -85,7 +110,21 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  hdcp: " << hdcpStr << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && *r != HdcpState::Direct) ||
+                                 (isExternalDisplayProfile(profile_) && *r == HdcpState::Direct) ||
+                                 (connectedKnown && !connected && *r != HdcpState::None);
+            if (invalid)
+            {
+                std::cout << "  [ERROR] hdcp violates PROFILE=" << deviceProfileToString(profile_)
+                          << " display rules." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -105,9 +144,22 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  cecState: " << cecStr << std::endl;
-            reportStepCompletion();
-        } else {
-            // Report step completion with failure if the call failed.
+            if (profile_ == DeviceProfile::Tv)
+            {
+                std::cout << "  [ERROR] VideoOutput.cecState unexpectedly succeeded on TV profile." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
+        }
+        else if (profile_ == DeviceProfile::Tv && static_cast<int>(r.error()) == -50120)
+        {
+            reportStepSkip("Wrong device class (-50120)");
+        }
+        else
+        {
             reportStepCompletion(true);
         }
     }
@@ -131,7 +183,21 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  refreshRate: " << rateStr << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && *r == RefreshRateValue::R0) ||
+                                 (connectedKnown && ((connected && *r == RefreshRateValue::R0) ||
+                                                     (!connected && *r != RefreshRateValue::R0)));
+            if (invalid)
+            {
+                std::cout << "  [ERROR] refreshRate violates PROFILE=" << deviceProfileToString(profile_)
+                          << " display rules." << std::endl;
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -152,7 +218,17 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  colorDepth: " << depthStr << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && *r == ColorDepthValue::D0) ||
+                                 (connectedKnown && ((connected && *r == ColorDepthValue::D0) ||
+                                                     (!connected && *r != ColorDepthValue::D0)));
+            reportStepCompletion(invalid);
+            if (invalid)
+            {
+                std::cout << "  [ERROR] colorDepth violates PROFILE=" << deviceProfileToString(profile_)
+                          << " display rules." << std::endl;
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -174,7 +250,17 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  colorFormat: " << formatStr << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && *r == ColorFormatValue::None) ||
+                                 (connectedKnown && ((connected && *r == ColorFormatValue::None) ||
+                                                     (!connected && *r != ColorFormatValue::None)));
+            reportStepCompletion(invalid);
+            if (invalid)
+            {
+                std::cout << "  [ERROR] colorFormat violates PROFILE=" << deviceProfileToString(profile_)
+                          << " display rules." << std::endl;
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -196,7 +282,17 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  colorimetry: " << colorStr << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && *r == OutputColorimetry::None) ||
+                                 (connectedKnown && ((connected && *r == OutputColorimetry::None) ||
+                                                     (!connected && *r != OutputColorimetry::None)));
+            reportStepCompletion(invalid);
+            if (invalid)
+            {
+                std::cout << "  [ERROR] colorimetry violates PROFILE=" << deviceProfileToString(profile_)
+                          << " display rules." << std::endl;
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -219,7 +315,17 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  dynamicRange: " << rangeStr << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && *r == DynamicRangeValue::None) ||
+                                 (connectedKnown && ((connected && *r == DynamicRangeValue::None) ||
+                                                     (!connected && *r != DynamicRangeValue::None)));
+            reportStepCompletion(invalid);
+            if (invalid)
+            {
+                std::cout << "  [ERROR] dynamicRange violates PROFILE=" << deviceProfileToString(profile_)
+                          << " display rules." << std::endl;
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -239,7 +345,17 @@ void VideoOutputTest::runMethod(const std::string& method)
                 default: break;
             }
             std::cout << "  quantizationRange: " << quantStr << std::endl;
-            reportStepCompletion();
+            bool connected = false;
+            const bool connectedKnown = isExternalDisplayProfile(profile_) && queryDisplayConnected(connected);
+            const bool invalid = (profile_ == DeviceProfile::Tv && *r == QuantizationRangeValue::None) ||
+                                 (connectedKnown && ((connected && *r == QuantizationRangeValue::None) ||
+                                                     (!connected && *r != QuantizationRangeValue::None)));
+            reportStepCompletion(invalid);
+            if (invalid)
+            {
+                std::cout << "  [ERROR] quantizationRange violates PROFILE=" << deviceProfileToString(profile_)
+                          << " display rules." << std::endl;
+            }
         } else {
             // Report step completion with failure if the call failed.
             reportStepCompletion(true);
@@ -262,13 +378,32 @@ void VideoOutputTest::runMethod(const std::string& method)
                         if (checkResult(r2, "Query VideoOutput.resolution"))
                         {
                             std::cout << "  Query resolution: " << r2->width << "x" << r2->height << std::endl;
+                            bool connected = false;
+                            const bool connectedKnown = isExternalDisplayProfile(profile_) &&
+                                                        queryDisplayConnected(connected);
+                            const bool invalidProfileValue =
+                                (profile_ == DeviceProfile::Tv && (res.width == 0 || res.height == 0)) ||
+                                (connectedKnown && !connected &&
+                                 (res.width != 0 || res.height != 0));
                             if (res.width != r2->width || res.height != r2->height)
                             {
                                 std::cout << "  [ERROR] onResolutionChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onResolutionChanged", "Mismatch event payload != query response.");
-                            } else {
+                            }
+                            else if (invalidProfileValue)
+                            {
+                                reportEventValidationFailure("onResolutionChanged",
+                                                             "TV resolution must be non-zero.");
+                            }
+                            else {
+                                reportEventValidationSuccess("onResolutionChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onResolutionChanged",
+                                                              "VideoOutput.resolution query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -336,13 +471,32 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 default: break;
                             }
                             std::cout << "  Query hdcp: " << hdcpStr2 << std::endl;
+                            bool connected = false;
+                            const bool connectedKnown = isExternalDisplayProfile(profile_) &&
+                                                        queryDisplayConnected(connected);
+                            const bool invalidProfileValue =
+                                (profile_ == DeviceProfile::Tv && hdcp != HdcpState::Direct) ||
+                                (isExternalDisplayProfile(profile_) && hdcp == HdcpState::Direct) ||
+                                (connectedKnown && !connected && hdcp != HdcpState::None);
                             if (hdcp != *r2)
                             {
                                 std::cout << "  [ERROR] onHdcpChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onHdcpChanged", "Mismatch event payload != query response.");
-                            } else {
+                            }
+                            else if (invalidProfileValue)
+                            {
+                                reportEventValidationFailure("onHdcpChanged",
+                                                             "HDCP state violates device profile.");
+                            }
+                            else {
+                                reportEventValidationSuccess("onHdcpChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onHdcpChanged",
+                                                              "VideoOutput.hdcp query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -395,6 +549,12 @@ void VideoOutputTest::runMethod(const std::string& method)
                             default: break;
                         }
                         std::cout << "  [EVENT] onCecStateChanged: " << cecStr << std::endl;
+                        if (profile_ == DeviceProfile::Tv)
+                        {
+                            reportEventValidationFailure("onCecStateChanged",
+                                                         "CEC event is not applicable to TV profile.");
+                            return;
+                        }
                         // Invoke related method to confirm what is the current state of the CEC.
                         auto r2 = IFireboltAccessor::Instance().VideoOutputInterface().cecState();
                         if (checkResult(r2, "Query VideoOutput.cecState"))
@@ -413,17 +573,36 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onCecStateChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onCecStateChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onCecStateChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onCecStateChanged",
+                                                              "VideoOutput.cecState query failed.");
                         }
                     });
         if (checkResult(r, method))
         {
             onCecStateChangedSubId_ = *r;
             std::cout << "  Subscribed. Subscription ID: " << onCecStateChangedSubId_ << std::endl;
-            reportStepCompletion();
-        } else {
-            // Report step completion with failure if the call failed.
+            if (profile_ == DeviceProfile::Tv)
+            {
+                reportEventSkip("onCecStateChanged", "Wrong device class (-50120) expected");
+                reportStepCompletion(true);
+            }
+            else
+            {
+                reportStepCompletion();
+            }
+        }
+        else if (profile_ == DeviceProfile::Tv && static_cast<int>(r.error()) == -50120)
+        {
+            reportStepSkip("Wrong device class (-50120)");
+        }
+        else
+        {
             reportStepCompletion(true);
         }
     }
@@ -492,13 +671,33 @@ void VideoOutputTest::runMethod(const std::string& method)
                                 default: break;
                             }
                             std::cout << "  Query refreshRate: " << rateStr2 << std::endl;
+                            bool connected = false;
+                            const bool connectedKnown = isExternalDisplayProfile(profile_) &&
+                                                        queryDisplayConnected(connected);
+                            const bool invalidProfileValue =
+                                (profile_ == DeviceProfile::Tv && rate == RefreshRateValue::R0) ||
+                                (connectedKnown &&
+                                 ((connected && rate == RefreshRateValue::R0) ||
+                                  (!connected && rate != RefreshRateValue::R0)));
                             if (rate != *r2)
                             {
                                 std::cout << "  [ERROR] onRefreshRateChanged event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onRefreshRateChanged", "Mismatch event payload != query response.");
-                            } else {
+                            }
+                            else if (invalidProfileValue)
+                            {
+                                reportEventValidationFailure("onRefreshRateChanged",
+                                                             "TV refresh rate must be non-zero.");
+                            }
+                            else {
+                                reportEventValidationSuccess("onRefreshRateChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onRefreshRateChanged",
+                                                              "VideoOutput.refreshRate query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -506,8 +705,9 @@ void VideoOutputTest::runMethod(const std::string& method)
             onRefreshRateChangedSubId_ = *r;
             std::cout << "  Subscribed. Subscription ID: " << onRefreshRateChangedSubId_ << std::endl;
             reportStepCompletion();
-        } else {
-            // Report step completion with failure if the call failed.
+        }
+        else
+        {
             reportStepCompletion(true);
         }
     }

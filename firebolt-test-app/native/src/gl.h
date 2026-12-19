@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 enum BackgroundPatternMode {
     PATTERN_NONE,
@@ -108,6 +109,9 @@ class GlApp {
 
         // Updates the progress percentage for rendering.
         void updateProgress(float percentage, bool changeColor = false);
+
+        // Updates the rolling test status list shown beside the progress bar.
+        void updateStatuses(const std::vector<std::string>& statuses);
 
         // callback function pointer for get/clear keycode to external app.
         bool registerKeycodeCallback(void (*callback)(const GlKeyEvent& keyEvent));

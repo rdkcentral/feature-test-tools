@@ -23,6 +23,7 @@
 
 #include "utils.h"
 
+#include <algorithm>
 #include <cctype>
 #include <deque>
 #include <ctime>
@@ -70,6 +71,48 @@ static std::mutex gTestProgressTrackerMutex;
 AppConfig& GetAppConfig()
 {
     return gAppConfig;
+}
+
+DeviceProfile parseDeviceProfile(const char* profile)
+{
+    if (profile == nullptr)
+    {
+        return DeviceProfile::Unknown;
+    }
+
+    std::string normalized(profile);
+    std::transform(normalized.begin(), normalized.end(), normalized.begin(),
+                   [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+    if (normalized == "stb")
+    {
+        return DeviceProfile::Stb;
+    }
+    if (normalized == "ott")
+    {
+        return DeviceProfile::Ott;
+    }
+    if (normalized == "tv")
+    {
+        return DeviceProfile::Tv;
+    }
+    return DeviceProfile::Unknown;
+}
+
+const char* deviceProfileToString(DeviceProfile profile)
+{
+    switch (profile)
+    {
+        case DeviceProfile::Stb: return "STB";
+        case DeviceProfile::Ott: return "OTT";
+        case DeviceProfile::Tv: return "TV";
+        case DeviceProfile::Unknown: return "UNKNOWN";
+    }
+    return "UNKNOWN";
+}
+
+bool isExternalDisplayProfile(DeviceProfile profile)
+{
+    return profile == DeviceProfile::Stb || profile == DeviceProfile::Ott;
 }
 
 ITestProgressTracker* GetTestProgressTracker()

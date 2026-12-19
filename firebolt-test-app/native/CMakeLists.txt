@@ -281,10 +281,9 @@ message(STATUS "GL module target=${GL_MODULE_TARGET}, type=${GL_MODULE_TYPE}")
 
 if(BUILD_FIREBOLT_APP)
     # -----------------------------------------------------------------------
-    # Dependencies: find installed FireboltClient (and its transport)
+    # Dependencies: FireboltClient also discovers its required transport.
     # -----------------------------------------------------------------------
-    find_package(FireboltTransport CONFIG REQUIRED)
-    find_package(FireboltClient 0.7.1 CONFIG REQUIRED)
+    find_package(FireboltClient 0.8.0 CONFIG REQUIRED)
     find_package(nlohmann_json     CONFIG REQUIRED)
     find_package(websocketpp       CONFIG REQUIRED)
     find_package(OpenSSL           REQUIRED)
@@ -304,7 +303,6 @@ if(BUILD_FIREBOLT_APP)
 
     target_link_libraries(${APP_TARGET}
         PRIVATE
-            FireboltTransport::FireboltTransport
             FireboltClient::FireboltClient
             nlohmann_json::nlohmann_json
             OpenSSL::Crypto

@@ -167,8 +167,14 @@ void AccessibilityTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] audioDescription event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onAudioDescriptionChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onAudioDescriptionChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onAudioDescriptionChanged",
+                                                              "audioDescription query failed.");
                         }
                      });
         if (checkResult(r, method))
@@ -231,8 +237,14 @@ void AccessibilityTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] closedCaptionsSettings event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onClosedCaptionsSettingsChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onClosedCaptionsSettingsChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onClosedCaptionsSettingsChanged",
+                                                              "closedCaptionsSettings query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -293,8 +305,14 @@ void AccessibilityTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] highContrastUI event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onHighContrastUIChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onHighContrastUIChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onHighContrastUIChanged",
+                                                              "highContrastUI query failed.");
                         }
                     });
         if (checkResult(r, method))
@@ -358,8 +376,14 @@ void AccessibilityTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] voiceGuidanceSettings event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onVoiceGuidanceSettingsChanged", "Mismatch event payload != query response.");
                             } else {
+                                reportEventValidationSuccess("onVoiceGuidanceSettingsChanged");
                                 reportStepCompletion();
                             }
+                        }
+                        else
+                        {
+                            reportEventValidationQueryFailure("onVoiceGuidanceSettingsChanged",
+                                                              "voiceGuidanceSettings query failed.");
                         }
                     });
         if (checkResult(r, method))

@@ -240,9 +240,15 @@ void TextToSpeechTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onSpeechStart event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onSpeechStart", "Mismatch event payload != query response.");
                             }
+                            else
+                            {
+                                reportEventValidationSuccess("onSpeechStart");
+                            }
                             reportStepCompletion();
                         } else {
                             // Report step completion with failure if the call failed.
+                            reportEventValidationQueryFailure("onSpeechStart",
+                                                              "getSpeechState query failed.");
                             reportStepCompletion(true);
                         }
                     });
@@ -286,9 +292,15 @@ void TextToSpeechTest::runMethod(const std::string& method)
                                 std::cout << "  [ERROR] onSpeechPause event value does not match query response." << std::endl;
                                 reportEventValidationFailure("onSpeechPause", "Mismatch event payload != query response.");
                             }
+                            else
+                            {
+                                reportEventValidationSuccess("onSpeechPause");
+                            }
                             reportStepCompletion();
                         } else {
                             // Report step completion with failure if the call failed.
+                            reportEventValidationQueryFailure("onSpeechPause",
+                                                              "getSpeechState query failed.");
                             reportStepCompletion(true);
                         }
                     });
@@ -318,6 +330,7 @@ void TextToSpeechTest::runMethod(const std::string& method)
                     .TextToSpeechInterface()
                     .subscribeOnSpeechResume([this](const SpeechIdEvent& e) {
                         std::cout << "  [EVENT] onSpeechResume: speechId=" << e.speechId << " / " << lastSpeechId_ << std::endl;
+                        reportEventValidationSuccess("onSpeechResume");
                         reportStepCompletion();
                     });
         if (checkResult(r, method))
@@ -346,6 +359,7 @@ void TextToSpeechTest::runMethod(const std::string& method)
                     .TextToSpeechInterface()
                     .subscribeOnWillSpeak([this](const SpeechIdEvent& e) {
                         std::cout << "  [EVENT] onWillSpeak: speechId=" << e.speechId << " / " << lastSpeechId_ << std::endl;
+                        reportEventValidationSuccess("onWillSpeak");
                         reportStepCompletion();
                     });
         if (checkResult(r, method))
@@ -374,6 +388,7 @@ void TextToSpeechTest::runMethod(const std::string& method)
                     .TextToSpeechInterface()
                     .subscribeOnSpeechComplete([this](const SpeechIdEvent& e) {
                         std::cout << "  [EVENT] onSpeechComplete: speechId=" << e.speechId << std::endl;
+                        reportEventValidationSuccess("onSpeechComplete");
                         reportStepCompletion();
                     });
         if (checkResult(r, method))
@@ -402,6 +417,7 @@ void TextToSpeechTest::runMethod(const std::string& method)
                     .TextToSpeechInterface()
                     .subscribeOnSpeechInterrupted([this](const SpeechIdEvent& e) {
                         std::cout << "  [EVENT] onSpeechInterrupted: speechId=" << e.speechId << " / " << lastSpeechId_ << std::endl;
+                        reportEventValidationSuccess("onSpeechInterrupted");
                         reportStepCompletion();
                     });
         if (checkResult(r, method))
@@ -430,6 +446,7 @@ void TextToSpeechTest::runMethod(const std::string& method)
                     .TextToSpeechInterface()
                     .subscribeOnNetworkError([this](const SpeechIdEvent& e) {
                         std::cout << "  [EVENT] onNetworkError: speechId=" << e.speechId << " / " << lastSpeechId_ << std::endl;
+                        reportEventValidationSuccess("onNetworkError");
                         reportStepCompletion();
                     });
         if (checkResult(r, method))
@@ -458,6 +475,7 @@ void TextToSpeechTest::runMethod(const std::string& method)
                     .TextToSpeechInterface()
                     .subscribeOnPlaybackError([this](const SpeechIdEvent& e) {
                         std::cout << "  [EVENT] onPlaybackError: speechId=" << e.speechId << " / " << lastSpeechId_ << std::endl;
+                        reportEventValidationSuccess("onPlaybackError");
                         reportStepCompletion();
                     });
         if (checkResult(r, method))
