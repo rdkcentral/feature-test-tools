@@ -164,7 +164,7 @@ void ActionsTest::runMethod(const std::string& method)
     {
         const std::string action         = paramFromConsole("intent.action", "next");
         const std::string contextSrc     = paramFromConsole("intent.context.source (leave empty to omit)", "send-intent");
-        const std::string handlerAppIdIn = paramFromConsole("handlerAppId (leave empty to use default)", "com.rdkcentral.fbttest");
+        const std::string handlerAppIdIn = paramFromConsole("handlerAppId (leave empty to use default)", "com.rdkcentral.refui");
 
         Json intentData = { { "action", action } };
         if (!contextSrc.empty())
