@@ -100,6 +100,11 @@ public:
             {
                 loadingStartTimes[appKey] = std::chrono::steady_clock::now();
             }
+            else if (newState == Exchange::IAppManager::AppLifecycleState::APP_STATE_TERMINATING ||
+                     newState == Exchange::IAppManager::AppLifecycleState::APP_STATE_UNLOADED)
+            {
+                loadingStartTimes.erase(appKey);
+            }
             else if (newState == Exchange::IAppManager::AppLifecycleState::APP_STATE_ACTIVE)
             {
                 const auto startTime = loadingStartTimes.find(appKey);
