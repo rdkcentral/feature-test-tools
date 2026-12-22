@@ -21,7 +21,10 @@
 #ifndef APPMGRCONTROL_HPP
 #define APPMGRCONTROL_HPP
 
+#include <chrono>
+#include <map>
 #include <memory>
+#include <mutex>
 #include "common.hpp"
 #include "MgrControl.hpp"
 #include "WPEFramework/interfaces/IAppManager.h"
@@ -69,6 +72,11 @@ inline std::string mapLifeCycleStateToString(Exchange::IAppManager::AppLifecycle
 
 class AppManagerEventHandler : public Exchange::IAppManager::INotification
 {
+private:
+    using AppKey = std::pair<std::string, std::string>;
+    std::mutex loadingStartTimesMutex;
+    std::map<AppKey, std::chrono::steady_clock::time_point> loadingStartTimes;
+
 public:
     ~AppManagerEventHandler() {}
     // Implement notification methods here
@@ -83,6 +91,33 @@ public:
     void OnAppLifecycleStateChanged(const string &appId, const string &appInstanceId, const Exchange::IAppManager::AppLifecycleState newState, const Exchange::IAppManager::AppLifecycleState oldState, const Exchange::IAppManager::AppErrorReason errorReason)
     {
         std::cout << "App Lifecycle State Changed: " << appId << " from " << mapLifeCycleStateToString(oldState) << " to state " << mapLifeCycleStateToString(newState) << std::endl;
+        const AppKey appKey{appId, appInstanceId};
+        std::chrono::milliseconds loadingDuration{0};
+        bool durationAvailable = false;
+        {
+            std::lock_guard<std::mutex> lock(loadingStartTimesMutex);
+            if (newState == Exchange::IAppManager::AppLifecycleState::APP_STATE_LOADING)
+            {
+                loadingStartTimes[appKey] = std::chrono::steady_clock::now();
+            }
+            else if (newState == Exchange::IAppManager::AppLifecycleState::APP_STATE_ACTIVE)
+            {
+                const auto startTime = loadingStartTimes.find(appKey);
+                if (startTime != loadingStartTimes.end())
+                {
+                    loadingDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - startTime->second);
+                    loadingStartTimes.erase(startTime);
+                    durationAvailable = true;
+                }
+            }
+        }
+        if (durationAvailable)
+        {
+            std::cout << "App " << appId << " (Instance ID: " << appInstanceId
+                      << ") took " << loadingDuration.count()
+                      << " ms to transition from APP_STATE_LOADING to APP_STATE_ACTIVE." << std::endl;
+        }
     }
     void OnAppLaunchRequest(const string &appId, const string &intent, const string &source)
     {
