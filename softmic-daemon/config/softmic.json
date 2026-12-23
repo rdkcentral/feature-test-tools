@@ -1,0 +1,22 @@
+{
+  "enforceEgressPeers": false,
+  "inward": {
+    "port": 9880,
+    "certificate": "/etc/softmic/server.crt",
+    "privateKey": "/etc/softmic/server.key"
+  },
+  "apps": [
+    {
+      "appId": "com.rdkcentral.youtube",
+      "outwardAddress": "::1",
+      "outwardAddressV4": "127.0.0.1",
+      "outwardPort": 9881
+    },
+    {
+      "appId": "com.rdkcentral.youtube-exp",
+      "outwardAddress": "::1",
+      "outwardAddressV4": "127.0.0.1",
+      "outwardPort": 9882
+    }
+  ]
+}
