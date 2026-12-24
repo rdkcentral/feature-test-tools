@@ -135,7 +135,13 @@ void AudioTest::runMethod(const std::string& method)
                             reportEventValidationFailure("onVolumeChanged", "Audio.volume query failed.");
                         }
                     });
-        if (checkResult(r, method))
+        if (!r && isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            std::cout << "  [OK] " << method << ": Wrong device class (-50120), expected for profile "
+                      << deviceProfileToString(profile_) << std::endl;
+            reportStepCompletion();
+        }
+        else if (checkResult(r, method))
         {
             onVolumeChangedSubId_ = *r;
             std::cout << "  Subscribed. Subscription ID: " << onVolumeChangedSubId_ << std::endl;
@@ -148,10 +154,6 @@ void AudioTest::runMethod(const std::string& method)
             {
                 reportStepCompletion();
             }
-        }
-        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
-        {
-            reportStepSkip("Wrong device class (-50120)");
         }
         else
         {
@@ -209,7 +211,13 @@ void AudioTest::runMethod(const std::string& method)
                             reportEventValidationFailure("onMuteChanged", "Audio.mute query failed.");
                         }
                     });
-        if (checkResult(r, method))
+        if (!r && isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            std::cout << "  [OK] " << method << ": Wrong device class (-50120), expected for profile "
+                      << deviceProfileToString(profile_) << std::endl;
+            reportStepCompletion();
+        }
+        else if (checkResult(r, method))
         {
             onMuteChangedSubId_ = *r;
             std::cout << "  Subscribed. Subscription ID: " << onMuteChangedSubId_ << std::endl;
@@ -222,10 +230,6 @@ void AudioTest::runMethod(const std::string& method)
             {
                 reportStepCompletion();
             }
-        }
-        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
-        {
-            reportStepSkip("Wrong device class (-50120)");
         }
         else
         {
