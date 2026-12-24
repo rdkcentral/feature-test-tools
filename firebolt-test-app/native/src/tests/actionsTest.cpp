@@ -162,7 +162,7 @@ void ActionsTest::runMethod(const std::string& method)
     }
     else if (method == "Actions.start")
     {
-        const std::string action         = paramFromConsole("intent.action", "next");
+        const std::string action         = paramFromConsole("intent.action", "home");
         const std::string contextSrc     = paramFromConsole("intent.context.source (leave empty to omit)", "send-intent");
         const std::string handlerAppIdIn = paramFromConsole("handlerAppId (leave empty to use default)", "com.rdkcentral.refui");
 
