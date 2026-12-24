@@ -110,6 +110,12 @@ const char* deviceProfileToString(DeviceProfile profile)
     return "UNKNOWN";
 }
 
+/**
+ * @brief Checks if the given device profile corresponds to an external display profile.
+ *
+ * @param profile The device profile to check.
+ * @return true if the profile is an external display profile (STB or OTT), false otherwise.
+ */
 bool isExternalDisplayProfile(DeviceProfile profile)
 {
     return profile == DeviceProfile::Stb || profile == DeviceProfile::Ott;

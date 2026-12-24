@@ -589,7 +589,7 @@ public:
             }
             std::cout << std::endl;
         }
-        std::cout << "======================== End Test Report ================================" << std::endl;
+        std::cout << "======================== Test Report Json ================================" << std::endl;
 
         Json summary = {
             {"total", static_cast<uint32_t>(reportEntries_.size())},
@@ -647,6 +647,10 @@ public:
             {"results", results}
         };
 
+        // Print the report to the console for convenience.
+        std::cout << report.dump(2) << std::endl;
+
+        // Create the JSON test report file at the specified path.
         const char* configuredPath = std::getenv("FIREBOLT_TEST_REPORT_PATH");
         std::string reportPath = "/tmp/firebolt-test-report.json";
         if (configuredPath && configuredPath[0] != '\0')
@@ -677,6 +681,7 @@ public:
             return;
         }
         INFO("JSON test report written to {}", reportPath);
+        std::cout << "======================== End Test Report ================================" << std::endl;
     }
 
     /**
