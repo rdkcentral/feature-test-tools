@@ -589,7 +589,7 @@ public:
             }
             std::cout << std::endl;
         }
-        std::cout << "======================== End Test Report ================================" << std::endl;
+        std::cout << "======================== Test Report Json ================================" << std::endl;
 
         Json summary = {
             {"total", static_cast<uint32_t>(reportEntries_.size())},
@@ -677,6 +677,9 @@ public:
             return;
         }
         INFO("JSON test report written to {}", reportPath);
+        // Also print the report to the console for convenience
+        std::cout << report.dump(2) << std::endl;
+        std::cout << "======================== End Test Report ================================" << std::endl;
     }
 
     /**
