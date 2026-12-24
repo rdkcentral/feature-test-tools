@@ -47,7 +47,13 @@ void AudioTest::runMethod(const std::string& method)
     if ("Audio.volume" == method)
     {
         auto r = IFireboltAccessor::Instance().AudioInterface().volume();
-        if (checkResult(r, method))
+        if (!r && isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            std::cout << "  [OK] Audio.volume: Wrong device class (-50120), expected for profile "
+                      << deviceProfileToString(profile_) << std::endl;
+            reportStepCompletion();
+        }
+        else if (checkResult(r, method))
         {
             std::cout << "  volume: " << *r << std::endl;
             if (isExternalDisplayProfile(profile_))
@@ -56,15 +62,15 @@ void AudioTest::runMethod(const std::string& method)
                           << deviceProfileToString(profile_) << std::endl;
                 reportStepCompletion(true);
             }
+            else if (*r > 100)
+            {
+                std::cout << "  [ERROR] Audio.volume is outside the range 0 to 100." << std::endl;
+                reportStepCompletion(true);
+            }
             else
             {
                 reportStepCompletion();
             }
-        }
-        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
-        {
-            reportStepSkip("Wrong device class (-50120)");
-            reportEventSkip("onVolumeChanged", "Wrong device class (-50120)");
         }
         else
         {
@@ -74,7 +80,13 @@ void AudioTest::runMethod(const std::string& method)
     else if ("Audio.mute" == method)
     {
         auto r = IFireboltAccessor::Instance().AudioInterface().mute();
-        if (checkResult(r, method))
+        if (!r && isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
+        {
+            std::cout << "  [OK] Audio.mute: Wrong device class (-50120), expected for profile "
+                      << deviceProfileToString(profile_) << std::endl;
+            reportStepCompletion();
+        }
+        else if (checkResult(r, method))
         {
             std::cout << "  mute: " << std::boolalpha << *r << std::endl;
             if (isExternalDisplayProfile(profile_))
@@ -87,11 +99,6 @@ void AudioTest::runMethod(const std::string& method)
             {
                 reportStepCompletion();
             }
-        }
-        else if (isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
-        {
-            reportStepSkip("Wrong device class (-50120)");
-            reportEventSkip("onMuteChanged", "Wrong device class (-50120)");
         }
         else
         {
