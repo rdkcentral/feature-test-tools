@@ -112,6 +112,7 @@ void AudioTest::runMethod(const std::string& method)
             return;
         }
 
+        onVolumeChangedRejected_ = false;
         auto r = IFireboltAccessor::Instance()
                     .AudioInterface()
                     .subscribeOnVolumeChanged([this](uint32_t volume) {
@@ -137,8 +138,10 @@ void AudioTest::runMethod(const std::string& method)
                     });
         if (!r && isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
         {
+            onVolumeChangedRejected_ = true;
             std::cout << "  [OK] " << method << ": Wrong device class (-50120), expected for profile "
                       << deviceProfileToString(profile_) << std::endl;
+            reportEventSkip("onVolumeChanged", "Subscription rejected with expected Wrong device class (-50120)");
             reportStepCompletion();
         }
         else if (checkResult(r, method))
@@ -164,6 +167,13 @@ void AudioTest::runMethod(const std::string& method)
     {
         if (0 == onVolumeChangedSubId_)
         {
+            if (onVolumeChangedRejected_)
+            {
+                std::cout << "  [OK] " << method << ": No subscription to remove after expected Wrong device class (-50120)"
+                          << std::endl;
+                reportStepCompletion();
+                return;
+            }
             std::cout << "  [WARN] No active Audio.onVolumeChanged subscription. Subscribe first."
                       << std::endl;
             reportStepCompletion(true);
@@ -188,6 +198,7 @@ void AudioTest::runMethod(const std::string& method)
             return;
         }
 
+        onMuteChangedRejected_ = false;
         auto r = IFireboltAccessor::Instance()
                     .AudioInterface()
                     .subscribeOnMuteChanged([this](bool mute) {
@@ -213,8 +224,10 @@ void AudioTest::runMethod(const std::string& method)
                     });
         if (!r && isExternalDisplayProfile(profile_) && static_cast<int>(r.error()) == -50120)
         {
+            onMuteChangedRejected_ = true;
             std::cout << "  [OK] " << method << ": Wrong device class (-50120), expected for profile "
                       << deviceProfileToString(profile_) << std::endl;
+            reportEventSkip("onMuteChanged", "Subscription rejected with expected Wrong device class (-50120)");
             reportStepCompletion();
         }
         else if (checkResult(r, method))
@@ -240,6 +253,13 @@ void AudioTest::runMethod(const std::string& method)
     {
         if (0 == onMuteChangedSubId_)
         {
+            if (onMuteChangedRejected_)
+            {
+                std::cout << "  [OK] " << method << ": No subscription to remove after expected Wrong device class (-50120)"
+                          << std::endl;
+                reportStepCompletion();
+                return;
+            }
             std::cout << "  [WARN] No active Audio.onMuteChanged subscription. Subscribe first."
                       << std::endl;
             reportStepCompletion(true);

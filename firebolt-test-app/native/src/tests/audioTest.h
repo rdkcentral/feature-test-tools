@@ -37,4 +37,6 @@ private:
     DeviceProfile profile_;
     Firebolt::SubscriptionId onVolumeChangedSubId_{ 0 };
     Firebolt::SubscriptionId onMuteChangedSubId_{ 0 };
+    bool onVolumeChangedRejected_{ false };
+    bool onMuteChangedRejected_{ false };
 };
