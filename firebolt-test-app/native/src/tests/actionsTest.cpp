@@ -53,7 +53,8 @@ bool validateIntentResponseSchema(const Json& response, std::string& error)
     }
 
     const Json& intent = response["intent"];
-    if (!intent.contains("action") || !intent["action"].is_string() || intent["action"].get<std::string>().empty())
+    if (!intent.empty() &&
+        (!intent.contains("action") || !intent["action"].is_string() || intent["action"].get<std::string>().empty()))
     {
         error = "Missing or invalid 'intent.action' string.";
         return false;
@@ -84,6 +85,7 @@ bool validateIntentResponseSchema(const Json& response, std::string& error)
 
 bool toIntentResponseJson(const Intent& intent, Json& response, std::string& error)
 {
+    error.clear();
     try
     {
         response = {
@@ -104,6 +106,11 @@ void printIntentSummary(const Json& response, const std::string& prefix)
 {
     const Json& intent = response["intent"];
     std::cout << prefix << " validated response JSON: " << response.dump() << std::endl;
+    if (intent.empty())
+    {
+        std::cout << prefix << " empty intent, intentId=" << response["intentId"].get<uint32_t>() << std::endl;
+        return;
+    }
     std::cout << prefix << " action=" << intent["action"].get<std::string>()
               << ", source=";
     if (intent.contains("context") && intent["context"].contains("source"))
